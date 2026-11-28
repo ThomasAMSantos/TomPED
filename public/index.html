@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TomPED | Plataforma de Neonatologia e Evolução Clínica</title>
+    <link rel="icon" type="image/png" href="/icon.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#2563eb">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+
+<div class="app-shell">
+    <!-- TOPBAR -->
+    <header class="topbar">
+        <div class="brand" id="brandHomeBtn" title="Ir para o painel inicial">
+            <img src="/icon.png" alt="TomPED Logo">
+            <div class="brand-text">
+                <h1>TomPED <span class="badge badge-primary" style="display:inline-flex;vertical-align:middle;font-size:0.68rem;">Neonatologia</span></h1>
+                <span>Evolução Clínica, Preceptoria &amp; Passagem de Plantão</span>
+            </div>
+        </div>
+
+        <div class="topbar-right">
+            <div id="userControls" class="topbar-account hidden">
+                <div class="user-avatar" id="userAvatarInitials">--</div>
+                <div class="user-identity-text">
+                    <strong id="userPillName">--</strong>
+                    <small id="userPillCreds">--</small>
+                </div>
+            </div>
+
+            <div class="topbar-dock">
+                <button type="button" class="dock-btn dock-plan hidden" id="btnOpenPlans" title="Gerenciar plano e assinatura">
+                    <span class="dock-plan-star" aria-hidden="true">★</span>
+                    <span id="userPlanLabel">Gratuito</span>
+                </button>
+                <button type="button" class="dock-btn hidden" id="btnOpenProfile">
+                    <span aria-hidden="true">👤</span>
+                    <span>Perfil</span>
+                </button>
+                <button type="button" class="dock-btn dock-theme" id="themeToggle" title="Alternar tema Claro/Escuro" aria-label="Alternar tema">
+                    <span id="themeIcon">🌙</span>
+                    <span id="themeText">Escuro</span>
+                </button>
+                <button type="button" class="dock-btn dock-logout hidden" id="btnLogout">
+                    <span>Sair</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- BANNER DE CONVITE -->
+    <div id="inviteBanner" class="banner banner-info hidden">
+        <div>
+            <strong id="inviteBannerTitle">Você recebeu um convite para um grupo</strong>
+            <div class="muted" id="inviteBannerDesc">Carregando detalhes do convite...</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="btn-primary btn-sm" id="btnAcceptInviteBanner">Aceitar Convite</button>
+            <button type="button" class="btn-outline btn-sm" id="btnDismissInviteBanner">Fechar</button>
+        </div>
+    </div>
+
+    <!-- VIEW 1: AUTENTICAÇÃO AUTORAL TOMPED -->
+    <section id="viewAuth" class="auth-showcase hidden">
+        <div class="auth-showcase-hero">
+            <div class="auth-grid-backdrop" aria-hidden="true"></div>
+            <div class="auth-hero-inner">
+                <div class="auth-trust-badge">
+                    <span class="auth-pulse-dot" aria-hidden="true"></span>
+                    <span>TOMPED NEONATOLOGIA • AMBIENTE CLÍNICO PROTEGIDO</span>
+                </div>
+
+                <h2 class="auth-hero-title">
+                    Evolução Neonatal com
+                    <span class="auth-gradient-text">Rastreabilidade Clínica</span>
+                    em Tempo Real.
+                </h2>
+
+                <p class="auth-hero-desc">
+                    Plataforma desenvolvida para equipes médicas, preceptores, acadêmicos e enfermagem em Alojamento Conjunto, UCINCo e UTIN. Fluxogramas oficiais, continuidade entre plantões e auditoria imutável no servidor.
+                </p>
+
+                <div class="auth-clinical-preview" aria-label="Demonstração visual do prontuário TomPED">
+                    <div class="auth-preview-top">
+                        <span class="badge badge-primary">UTIN • LEITO 04</span>
+                        <span class="muted" style="font-size:0.74rem;font-weight:700;">HV 36H (D2) • Continuidade Ativa</span>
+                    </div>
+                    <div class="auth-preview-chart">
+                        <svg viewBox="0 0 320 74" class="auth-mini-svg" role="img" aria-label="Curva ponderal neonatal demonstrativa">
+                            <defs>
+                                <linearGradient id="tompedWaveGrad" x1="0" y1="0" x2="1" y2="0">
+                                    <stop offset="0%" stop-color="#2563eb"/>
+                                    <stop offset="100%" stop-color="#10b981"/>
+                                </linearGradient>
+                            </defs>
+                            <path d="M 18 24 C 72 24, 96 54, 152 52 C 208 50, 246 30, 300 26" fill="none" stroke="url(#tompedWaveGrad)" stroke-width="3" stroke-linecap="round"/>
+                            <circle cx="18" cy="24" r="4" fill="#2563eb"/>
+                            <circle cx="152" cy="52" r="4" fill="#0ea5e9"/>
+                            <circle cx="300" cy="26" r="5" fill="#10b981"/>
+                            <text x="18" y="14" font-size="9" font-weight="700" fill="currentColor">PN 2.480g</text>
+                            <text x="152" y="67" text-anchor="middle" font-size="9" font-weight="600" fill="currentColor" opacity="0.78">D1 2.390g (-3,6%)</text>
+                            <text x="298" y="15" text-anchor="end" font-size="9" font-weight="800" fill="#10b981">D2 2.455g (+65g)</text>
+                        </svg>
+                    </div>
+                    <div class="auth-preview-tags">
+                        <span class="badge badge-warning">Bhutani Auto</span>
+                        <span class="badge badge-danger">STORCH / HIV / Sífilis MS</span>
+                        <span class="badge badge-success">Peso Anterior Automático</span>
+                    </div>
+                    <div class="auth-preview-stamp">
+                        <span>🔒 Assinatura Nominal: CRM / RQE / Matrícula / COREN</span>
+                    </div>
+                </div>
+
+                <div class="auth-pillars">
+                    <div class="auth-pillar">
+                        <strong>🧬 Protocolos Integrados</strong>
+                        <span>Sífilis MS, STORCH, ABO/Rh, Bhutani, Hipoglicemia e Pendências Laboratoriais em tempo real.</span>
+                    </div>
+                    <div class="auth-pillar">
+                        <strong>🛡️ Auditoria &amp; Preceptoria</strong>
+                        <span>Edição restrita ao autor no mesmo dia e histórico imutável campo a campo no servidor.</span>
+                    </div>
+                    <div class="auth-pillar">
+                        <strong>🔗 Grupos por Convite</strong>
+                        <span>Acesso isolado por equipe/setor hospitalar com links nominais configuráveis pelo médico.</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="auth-panel-wrap">
+            <div class="panel auth-card-pro">
+                <div class="auth-card-head">
+                    <div>
+                        <span class="auth-card-eyebrow">ACESSO PROFISSIONAL</span>
+                        <h3 class="auth-card-title">Entrar ou Criar Credencial</h3>
+                    </div>
+                    <img src="/icon.png" alt="Selo TomPED" class="auth-card-emblem">
+                </div>
+
+                <div class="tabs-bar">
+                    <button type="button" class="tab-btn active" id="authTabLogin">Entrar</button>
+                    <button type="button" class="tab-btn" id="authTabRegister">Criar Conta</button>
+                </div>
+
+                <!-- LOGIN -->
+                <form id="loginForm" class="mt-3">
+                    <div style="display:flex;flex-direction:column;gap:12px;">
+                        <div>
+                            <label for="loginEmail">E-mail</label>
+                            <input type="email" id="loginEmail" autocomplete="username" required placeholder="medico@hospital.com">
+                        </div>
+                        <div>
+                            <label for="loginPassword">Senha</label>
+                            <div class="password-field-wrap">
+                                <input type="password" id="loginPassword" autocomplete="current-password" required placeholder="Sua senha">
+                                <button type="button" class="btn-password-toggle" id="btnToggleLoginPass" aria-label="Mostrar ou ocultar senha">👁️</button>
+                            </div>
+                        </div>
+                        <button type="submit" class="btn-primary auth-submit-btn">Acessar Painel Clínico TomPED</button>
+                        <div class="auth-security-foot">
+                            <span>🔐 Sessão autenticada no servidor • Código e protocolos protegidos</span>
+                        </div>
+                    </div>
+                </form>
+
+                <!-- CADASTRO -->
+                <form id="registerForm" class="mt-3 hidden">
+                    <div style="display:flex;flex-direction:column;gap:12px;">
+                        <div>
+                            <label>Tipo de Usuário</label>
+                            <div class="role-cards">
+                                <button type="button" class="role-card active" data-role="doctor">🩺 Médico(a)</button>
+                                <button type="button" class="role-card" data-role="student">🎓 Estudante</button>
+                                <button type="button" class="role-card" data-role="nurse">💉 Enfermeiro(a)</button>
+                            </div>
+                            <input type="hidden" id="regRoleType" value="doctor">
+                        </div>
+
+                        <div>
+                            <label for="regName">Nome Completo *</label>
+                            <input type="text" id="regName" autocomplete="name" required placeholder="Ex.: Dra. Mariana Costa">
+                        </div>
+                        <div class="grid-2">
+                            <div>
+                                <label for="regEmail">E-mail *</label>
+                                <input type="email" id="regEmail" autocomplete="email" required placeholder="mariana@hospital.com">
+                            </div>
+                            <div>
+                                <label for="regPhone">Telefone / WhatsApp *</label>
+                                <input type="tel" id="regPhone" autocomplete="tel" required placeholder="(85) 99999-9999">
+                            </div>
+                        </div>
+                        <div>
+                            <label for="regPassword">Senha (mín. 6 caracteres) *</label>
+                            <div class="password-field-wrap">
+                                <input type="password" id="regPassword" autocomplete="new-password" required minlength="6" placeholder="••••••">
+                                <button type="button" class="btn-password-toggle" id="btnToggleRegPass" aria-label="Mostrar ou ocultar senha">👁️</button>
+                            </div>
+                        </div>
+
+                        <!-- Campos Médico -->
+                        <div id="regDoctorFields" class="grid-3">
+                            <div>
+                                <label for="regCrm">CRM *</label>
+                                <input type="text" id="regCrm" placeholder="Ex.: 123456">
+                            </div>
+                            <div>
+                                <label for="regCrmUf">UF do CRM *</label>
+                                <select id="regCrmUf"></select>
+                            </div>
+                            <div>
+                                <label for="regRqe">RQE (se possuir)</label>
+                                <input type="text" id="regRqe" placeholder="Ex.: 9876 (Neonatologia)">
+                            </div>
+                        </div>
+
+                        <!-- Campos Estudante -->
+                        <div id="regStudentFields" class="grid-2 hidden">
+                            <div>
+                                <label for="regMatricula">Número de Matrícula *</label>
+                                <input type="text" id="regMatricula" placeholder="Ex.: 202301948">
+                            </div>
+                            <div>
+                                <label for="regInstitution">Instituição / Faculdade</label>
+                                <input type="text" id="regInstitution" placeholder="Ex.: UFC / USP">
+                            </div>
+                        </div>
+
+                        <!-- Campos Enfermeiro -->
+                        <div id="regNurseFields" class="grid-2 hidden">
+                            <div>
+                                <label for="regCoren">COREN *</label>
+                                <input type="text" id="regCoren" placeholder="Ex.: 543210">
+                            </div>
+                            <div>
+                                <label for="regCorenUf">UF do COREN *</label>
+                                <select id="regCorenUf"></select>
+                            </div>
+                        </div>
+
+                        <label class="checkbox-inline" style="margin-top:4px;">
+                            <input type="checkbox" id="regLgpdAccepted" required>
+                            <span>Concordo com os termos de uso clínico (ferramenta de apoio ao prontuário) e diretrizes de proteção de dados (LGPD).</span>
+                        </label>
+
+                        <button type="submit" class="btn-primary auth-submit-btn">Criar Conta</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <div id="authBootLoader" class="panel" style="max-width:420px;margin:40px auto;text-align:center;"><span class="muted">Carregando ambiente seguro...</span></div>
+
+    <div id="workspaceRoot" class="hidden" style="display:flex;flex-direction:column;gap:16px;"></div>
+
+    <footer class="footer">
+        <p><strong>© 2026 TomPED</strong> — Plataforma de Apoio à Evolução Neonatal e Pediátrica.</p>
+        <p>
+            Aviso Legal: Ferramenta auxiliar à rotina clínica e passagem de plantão. O profissional responsável deve revisar todos os dados antes de anexá-los ao prontuário oficial (PEP).
+            • <button type="button" class="btn-outline btn-sm" id="btnOpenOnion" style="padding:2px 8px;font-size:0.74rem;">Parceiro: OnionMed</button>
+        </p>
+    </footer>
+</div>
+
+<!-- MODAL: ONIONMED PARCEIRO -->
+<dialog id="onionModal" class="modal-dialog" style="max-width:420px;">
+    <div class="modal-header">
+        <h3>Parceiro: OnionMed</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="onionModal">✕</button>
+    </div>
+    <div class="modal-body" style="text-align:center;">
+        <img src="https://www.onionmed.com.br/OnionMed.png" alt="OnionMed" style="width:56px;height:56px;object-fit:contain;margin-bottom:8px;">
+        <p class="muted">Residência Médica &amp; Concursos com revisão espaçada e +200.000 questões médicas.</p>
+        <a href="https://www.onionmed.com.br/" target="_blank" rel="noopener noreferrer" class="btn-primary" style="text-decoration:none;width:100%;">Acessar OnionMed</a>
+    </div>
+</dialog>
+
+<div id="toast">Mensagem</div>
+
+<script type="module" src="/js/auth-public.js"></script>
+</body>
+</html>

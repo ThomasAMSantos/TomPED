@@ -1,0 +1,16 @@
+{
+  "name": "TomPED — Evolução Neonatal e Pediátrica",
+  "short_name": "TomPED",
+  "description": "Plataforma colaborativa de evolução clínica para centros e enfermarias de neonatologia.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
