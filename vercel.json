@@ -1,0 +1,6 @@
+{
+  "version": 2,
+  "rewrites": [
+    { "source": "/((?!manutencao\\.png|11\\.html).*)", "destination": "/11.html" }
+  ]
+}
