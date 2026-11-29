@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const { execFileSync } = require('node:child_process');
 
 process.env.DATABASE_URL = '';
 process.env.PGLITE_DATA_DIR = 'memory://';
@@ -12,9 +13,9 @@ const { initDb, query, closeDb } = require('../src/server/db');
 let server;
 let baseUrl;
 
-async function reqJson(path, { method = 'GET', body, cookie } = {}) {
-    const headers = { 'Content-Type': 'application/json' };
-    if (cookie) headers.Cookie = cookie;
+async function reqJson(path, { method = 'GET', body, cookie, headers: extraHeaders = {} } = {}) {
+    const headers = { 'Content-Type': 'application/json', ...extraHeaders };
+    if (cookie && !headers.Cookie) headers.Cookie = cookie;
     const res = await fetch(`${baseUrl}${path}`, {
         method,
         headers,
@@ -1160,4 +1161,337 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
         body: { pesoHoje: 3085, evolucao: 'Editado após upgrade p/ Centro Neo', exameFisico: 'Normal', conduta: 'Alta' }
     });
     assert.equal(wardEdit4.status, 200);
+});
+
+test('Bloqueia armazenamento local em disco quando DATABASE_URL do Neon está ausente', () => {
+    let stderr = '';
+    let status = 0;
+    try {
+        execFileSync(
+            process.execPath,
+            ['-e', "require('./src/server/db').initDb().catch((e) => { console.error(e.message); process.exit(2); });"],
+            {
+                cwd: process.cwd(),
+                env: { ...process.env, DATABASE_URL: '', PGLITE_DATA_DIR: '' },
+                encoding: 'utf8'
+            }
+        );
+    } catch (err) {
+        status = err.status;
+        stderr = err.stderr || '';
+    }
+    assert.equal(status, 2);
+    assert.ok(stderr.includes('DATABASE_URL não configurada'));
+});
+
+test('Backup completo imutável no banco: inscrição, perfil, grupos, leitos, pacientes e evoluções', async () => {
+    const reg = await reqJson('/api/auth/register', {
+        method: 'POST',
+        body: {
+            roleType: 'doctor',
+            name: 'Dra. Helena Backup',
+            email: 'helena.backup@test.local',
+            phone: '(85) 99777-8888',
+            password: 'password123',
+            crm: '44556',
+            crmUf: 'CE',
+            rqe: '1122',
+            lgpdAccepted: true
+        }
+    });
+    assert.equal(reg.status, 201);
+    const cookie = reg.cookie;
+    const userId = reg.data.user.id;
+
+    // Atualizar perfil -> gera backup PROFILE_UPDATE
+    const profPatch = await reqJson('/api/auth/profile', {
+        method: 'PATCH',
+        cookie,
+        body: { email: 'helena.backup2@test.local', phone: '(85) 99777-9999', rqe: '3344' }
+    });
+    assert.equal(profPatch.status, 200);
+
+    // Criar grupo, admitir paciente no leito 5.1, mover para leito 5.2, evoluir e editar
+    const grp = await reqJson('/api/groups', {
+        method: 'POST',
+        cookie,
+        body: { name: 'UTIN Backup', hospitalName: 'Hospital Backup', sectorType: 'utin' }
+    });
+    assert.equal(grp.status, 201);
+    const groupId = grp.data.group.id;
+
+    const pat = await reqJson(`/api/groups/${groupId}/patients`, {
+        method: 'POST',
+        cookie,
+        body: {
+            leito: '5.1',
+            nome: 'RN Backup Teste',
+            staticData: { pn: '2950', hdIdade: 'RNT', hdPeso: 'AIG', hdSexo: 'FEMININO' },
+            initialEvolution: { pesoHoje: 2900, evolucao: 'Admissão inicial backup', exameFisico: 'REG', conduta: 'Observar' }
+        }
+    });
+    assert.equal(pat.status, 201);
+    const patId = pat.data.patient.id;
+    const evo1Id = pat.data.evolution.id;
+
+    // Mudar leito 5.1 -> 5.2
+    const moveBed = await reqJson(`/api/patients/${patId}`, {
+        method: 'PATCH',
+        cookie,
+        body: { leito: '5.2' }
+    });
+    assert.equal(moveBed.status, 200);
+
+    // Editar evolução -> gera backup EVOLUTION_UPDATE
+    const editEvo = await reqJson(`/api/evolutions/${evo1Id}`, {
+        method: 'PATCH',
+        cookie,
+        body: { leito: '5.2', pesoHoje: 2910, evolucao: 'Evolução atualizada backup', exameFisico: 'Corado', conduta: 'Manter' }
+    });
+    assert.equal(editEvo.status, 200);
+
+    // Exportar dossiê completo do grupo (JSON + CSV)
+    const groupExport = await reqJson(`/api/groups/${groupId}/audit-export?format=json`, { cookie });
+    assert.equal(groupExport.status, 200);
+    assert.ok(groupExport.data.members.some((m) => m.email === 'helena.backup2@test.local'));
+    assert.ok(groupExport.data.patients.some((p) => p.leito === '5.2' && p.nome === 'RN Backup Teste'));
+    assert.ok(groupExport.data.evolutions.some((e) => e.id === evo1Id));
+    const grpActions = groupExport.data.backupRecords.map((b) => b.action);
+    assert.ok(grpActions.includes('GROUP_CREATE'));
+    assert.ok(grpActions.includes('PATIENT_ADMIT'));
+    assert.ok(grpActions.includes('PATIENT_UPDATE'));
+    assert.ok(grpActions.includes('EVOLUTION_CREATE'));
+    assert.ok(grpActions.includes('EVOLUTION_UPDATE'));
+
+    const csvRes = await fetch(`${baseUrl}/api/groups/${groupId}/audit-export?format=csv`, {
+        headers: { Cookie: cookie }
+    });
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes('RN Backup Teste'));
+    assert.ok(csvText.includes('5.2'));
+
+    // Deletar grupo (LGPD) -> backup completo continua íntegro em activity_backups
+    const delGrp = await reqJson(`/api/groups/${groupId}`, { method: 'DELETE', cookie });
+    assert.equal(delGrp.status, 200);
+
+    // Baixar backup pessoal completo (/api/backup/my-history)
+    const myBackup = await reqJson('/api/backup/my-history', { cookie });
+    assert.equal(myBackup.status, 200);
+    assert.equal(myBackup.data.user.email, 'helena.backup2@test.local');
+    assert.ok(myBackup.data.patientsInteracted.some((p) => p.id === patId));
+    assert.ok(myBackup.data.evolutionsAuthored.some((e) => e.id === evo1Id));
+
+    const myActions = myBackup.data.activityBackups.map((b) => b.action);
+    assert.ok(myActions.includes('REGISTER'));
+    assert.ok(myActions.includes('PROFILE_UPDATE'));
+    assert.ok(myActions.includes('GROUP_CREATE'));
+    assert.ok(myActions.includes('PATIENT_ADMIT'));
+    assert.ok(myActions.includes('PATIENT_UPDATE'));
+    assert.ok(myActions.includes('EVOLUTION_CREATE'));
+    assert.ok(myActions.includes('EVOLUTION_UPDATE'));
+    assert.ok(myActions.includes('GROUP_DELETE'));
+
+    // Garantir que nenhuma senha/hash foi gravada em activity_backups
+    const rawBackupRows = await query('SELECT actor_snapshot::text AS a, snapshot_data::text AS s FROM activity_backups WHERE actor_user_id = $1', [userId]);
+    assert.ok(rawBackupRows.rows.length >= 8);
+    for (const r of rawBackupRows.rows) {
+        assert.ok(!r.a.includes('password123') && !r.s.includes('password123'));
+        assert.ok(!r.a.includes('password_hash') && !r.s.includes('password_hash'));
+    }
+
+    const bedUpdateRow = myBackup.data.activityBackups.find((b) => b.action === 'PATIENT_UPDATE');
+    assert.equal(bedUpdateRow.snapshot_data.before.leito, '5.1');
+    assert.equal(bedUpdateRow.snapshot_data.after.leito, '5.2');
+});
+
+test('Segurança e Criptografia: AES-256-GCM no banco, rotação token_version, CSRF, billing fail-closed e CSV seguro', async () => {
+    // 1. Cadastrar usuário e criar grupo + paciente + evolução com texto sensível
+    const reg = await reqJson('/api/auth/register', {
+        method: 'POST',
+        body: {
+            roleType: 'doctor',
+            name: 'Dr. Security Guard',
+            email: 'secguard@test.local',
+            phone: '(11) 98888-7777',
+            password: 'password123',
+            crm: '99123',
+            crmUf: 'SP',
+            rqe: '4455',
+            lgpdAccepted: true
+        }
+    });
+    assert.equal(reg.status, 201);
+    const oldCookie = reg.cookie;
+    const userId = reg.data.user.id;
+
+    const grp = await reqJson('/api/groups', {
+        method: 'POST',
+        cookie: oldCookie,
+        body: { name: 'UTIN Blindagem', hospitalName: 'Hospital Seguro', sectorType: 'utin' }
+    });
+    assert.equal(grp.status, 201);
+
+    const sensitivePatientName = '=CMD|SecretRN Sigiloso';
+    const sensitiveEvoText = 'Evolucao sigilosa neonatal XYZ-987';
+    const yesterdayIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const pat = await reqJson(`/api/groups/${grp.data.group.id}/patients`, {
+        method: 'POST',
+        cookie: oldCookie,
+        body: {
+            leito: '9.9',
+            nome: sensitivePatientName,
+            staticData: {
+                dataNasc: yesterdayIso,
+                horaNasc: '08:00',
+                pn: '3100',
+                hdIdade: 'RNT',
+                hdPeso: 'AIG',
+                hdSexo: 'MASCULINO'
+            },
+            initialEvolution: { pesoHoje: 3050, evolucao: sensitiveEvoText, exameFisico: 'CORADO', conduta: 'VIGILAR' }
+        }
+    });
+    assert.equal(pat.status, 201);
+
+    // (a) Verificar diretamente no SQL que colunas sensíveis estão criptografadas (enc:v1:) e NÃO em texto puro
+    const rawUserRes = await query('SELECT name, email, email_hash, phone, crm, rqe FROM users WHERE id = $1', [userId]);
+    const rawUser = rawUserRes.rows[0];
+    assert.ok(String(rawUser.name).startsWith('enc:v1:'));
+    assert.ok(String(rawUser.email).startsWith('enc:v1:'));
+    assert.ok(String(rawUser.phone).startsWith('enc:v1:'));
+    assert.ok(String(rawUser.crm).startsWith('enc:v1:'));
+    assert.ok(String(rawUser.rqe).startsWith('enc:v1:'));
+    assert.equal(String(rawUser.email_hash).length, 64);
+    assert.ok(!String(rawUser.email).includes('secguard@test.local'));
+    assert.ok(!String(rawUser.name).includes('Security Guard'));
+
+    const rawPatRes = await query('SELECT leito, nome, static_data::text AS sd FROM patients WHERE id = $1', [pat.data.patient.id]);
+    assert.ok(String(rawPatRes.rows[0].leito).startsWith('enc:v1:'));
+    assert.ok(String(rawPatRes.rows[0].nome).startsWith('enc:v1:'));
+    assert.ok(rawPatRes.rows[0].sd.includes('enc:v1:'));
+    assert.ok(!rawPatRes.rows[0].nome.includes('SecretRN'));
+    assert.ok(!rawPatRes.rows[0].sd.includes('3100'));
+
+    const rawEvoRes = await query('SELECT author_name, hv_label, clinical_data::text AS cd, generated_text FROM evolutions WHERE id = $1', [pat.data.evolution.id]);
+    assert.ok(String(rawEvoRes.rows[0].author_name).startsWith('enc:v1:'));
+    assert.ok(String(rawEvoRes.rows[0].hv_label).startsWith('enc:v1:'));
+    assert.ok(String(rawEvoRes.rows[0].generated_text).startsWith('enc:v1:'));
+    assert.ok(rawEvoRes.rows[0].cd.includes('enc:v1:'));
+    assert.ok(!rawEvoRes.rows[0].generated_text.includes('XYZ-987'));
+    assert.ok(!rawEvoRes.rows[0].cd.includes('XYZ-987'));
+
+    const rawBackupRes = await query(
+        'SELECT actor_name, actor_email, patient_name, leito, snapshot_data::text AS sd FROM activity_backups WHERE patient_id = $1',
+        [pat.data.patient.id]
+    );
+    assert.ok(rawBackupRes.rows.length >= 2);
+    for (const r of rawBackupRes.rows) {
+        assert.ok(String(r.actor_name).startsWith('enc:v1:'));
+        assert.ok(String(r.actor_email).startsWith('enc:v1:'));
+        assert.ok(String(r.patient_name).startsWith('enc:v1:'));
+        assert.ok(String(r.leito).startsWith('enc:v1:'));
+        assert.ok(r.sd.includes('enc:v1:'));
+        assert.ok(!r.patient_name.includes('SecretRN'));
+        assert.ok(!r.sd.includes('XYZ-987'));
+    }
+
+    // Verificar também CSV formula injection neutralizado no export
+    const csvRes = await fetch(`${baseUrl}/api/groups/${grp.data.group.id}/audit-export?format=csv`, {
+        headers: { Cookie: oldCookie }
+    });
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes("'=CMD|SecretRN Sigiloso"), 'Fórmula CSV deve ser neutralizada com aspa simples');
+
+    // (b) Troca de senha rotaciona token_version e revoga sessão anterior
+    const pwChange = await reqJson('/api/auth/profile', {
+        method: 'PATCH',
+        cookie: oldCookie,
+        body: {
+            currentPassword: 'password123',
+            newPassword: 'newpassword456'
+        }
+    });
+    assert.equal(pwChange.status, 200);
+    const newCookie = pwChange.cookie;
+    assert.ok(newCookie && newCookie !== oldCookie);
+
+    const staleSession = await reqJson('/api/groups', { cookie: oldCookie });
+    assert.equal(staleSession.status, 401);
+
+    const activeSession = await reqJson('/api/groups', { cookie: newCookie });
+    assert.equal(activeSession.status, 200);
+
+    // (c) Bloqueio CSRF por Sec-Fetch-Site cross-site e Origin divergente
+    const csrfSite = await reqJson('/api/groups', {
+        method: 'POST',
+        cookie: newCookie,
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+        body: { name: 'CSRF Group', hospitalName: 'X', sectorType: 'utin' }
+    });
+    assert.equal(csrfSite.status, 403);
+
+    const csrfOrigin = await reqJson('/api/groups', {
+        method: 'POST',
+        cookie: newCookie,
+        headers: { Origin: 'https://evil-attacker.example' },
+        body: { name: 'CSRF Origin Group', hospitalName: 'X', sectorType: 'utin' }
+    });
+    assert.equal(csrfOrigin.status, 403);
+
+    // (d) Webhook fail-closed sem secret (503), inválido (401), válido (200)
+    const prevWebhookSecret = process.env.BILLING_WEBHOOK_SECRET;
+    try {
+        delete process.env.BILLING_WEBHOOK_SECRET;
+        const noSecretHook = await reqJson('/api/billing/webhook', {
+            method: 'POST',
+            body: { userId, planTier: 'pro', status: 'active' }
+        });
+        assert.equal(noSecretHook.status, 503);
+
+        process.env.BILLING_WEBHOOK_SECRET = 'webhook-super-secret-xyz';
+        const badSecretHook = await reqJson('/api/billing/webhook', {
+            method: 'POST',
+            headers: { 'x-webhook-secret': 'wrong-secret' },
+            body: { userId, planTier: 'pro', status: 'active' }
+        });
+        assert.equal(badSecretHook.status, 401);
+
+        const okHook = await reqJson('/api/billing/webhook', {
+            method: 'POST',
+            headers: { 'x-webhook-secret': 'webhook-super-secret-xyz' },
+            body: { userId, planTier: 'pro', status: 'active' }
+        });
+        assert.equal(okHook.status, 200);
+        assert.equal(okHook.data.received, true);
+    } finally {
+        if (prevWebhookSecret === undefined) delete process.env.BILLING_WEBHOOK_SECRET;
+        else process.env.BILLING_WEBHOOK_SECRET = prevWebhookSecret;
+    }
+
+    // (e) Checkout pago em produção rejeitado sem gateway real (402)
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSandbox = process.env.ALLOW_BILLING_SANDBOX;
+    try {
+        process.env.NODE_ENV = 'production';
+        delete process.env.ALLOW_BILLING_SANDBOX;
+
+        const plansProd = await reqJson('/api/billing/plans', { cookie: newCookie });
+        assert.equal(plansProd.status, 200);
+        assert.equal(plansProd.data.sandboxMode, false);
+
+        const checkoutProd = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: newCookie,
+            body: { planTier: 'ward' }
+        });
+        assert.equal(checkoutProd.status, 402);
+        assert.equal(checkoutProd.data.code, 'BILLING_GATEWAY_REQUIRED');
+    } finally {
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevNodeEnv;
+        if (prevSandbox === undefined) delete process.env.ALLOW_BILLING_SANDBOX;
+        else process.env.ALLOW_BILLING_SANDBOX = prevSandbox;
+    }
 });

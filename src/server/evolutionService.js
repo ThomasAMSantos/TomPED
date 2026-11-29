@@ -11,6 +11,8 @@ const {
     sanitizeSerologyAndTyping
 } = require('./clinical');
 const { computeObjectDiff } = require('./diff');
+const { encryptText, decryptText, encryptJson } = require('./cryptoStore');
+const { recordBackupSnapshot } = require('./backupService');
 
 function buildClinicalPayload(body = {}, fallbackStatic = {}) {
     const tri = body.triagens || {};
@@ -128,9 +130,11 @@ function parsePesoHoje(rawVal) {
     return peso;
 }
 
-async function createEvolutionInTx(tx, { patient, staticData, body, user, timezone, clientIp }) {
+async function createEvolutionInTx(tx, { patient, staticData, body, user, timezone, clientIp, groupName = '', req = null }) {
+    const patientLeito = decryptText(patient.leito);
+    const patientNome = decryptText(patient.nome);
     const clinicalData = buildClinicalPayload(body, staticData);
-    if (!clinicalData.leito) clinicalData.leito = patient.leito;
+    if (!clinicalData.leito) clinicalData.leito = patientLeito;
 
     const pesoHojeRaw = parsePesoHoje(body.pesoHoje);
     const now = new Date();
@@ -158,7 +162,7 @@ async function createEvolutionInTx(tx, { patient, staticData, body, user, timezo
         staticSerologyAfter[k] = updatedStatic[k];
     }
     const serologyDiff = computeObjectDiff(staticSerologyBefore, staticSerologyAfter);
-    const nextLeito = clinicalData.leito || patient.leito;
+    const nextLeito = clinicalData.leito || patientLeito;
 
     const hvInfo = calculateHV(updatedStatic.dataNasc, updatedStatic.horaNasc, now, timezone);
     const weightMetrics = calculateWeightMetrics({
@@ -173,7 +177,7 @@ async function createEvolutionInTx(tx, { patient, staticData, body, user, timezo
     const reviewStatus = user.roleType === 'student' ? 'pending_review' : 'published';
 
     const generatedText = generateClinicalReportText({
-        patient: { ...patient, leito: nextLeito, static_data: updatedStatic },
+        patient: { ...patient, nome: patientNome, leito: nextLeito, static_data: updatedStatic },
         clinicalData,
         weightMetrics,
         hvInfo,
@@ -204,17 +208,17 @@ async function createEvolutionInTx(tx, { patient, staticData, body, user, timezo
          ) RETURNING *`,
         [
             evoId, patient.id, patient.group_id, user.id,
-            actorSnapshot.name, actorSnapshot.roleType, actorSnapshot.crm, actorSnapshot.crmUf, actorSnapshot.rqe,
-            actorSnapshot.matricula, actorSnapshot.coren, actorSnapshot.corenUf,
-            shiftDate, hvInfo.label, pesoHojeRaw, pesoAnteriorG, pesoAnteriorAt, weightMetrics.pn,
+            encryptText(actorSnapshot.name), actorSnapshot.roleType, encryptText(actorSnapshot.crm), actorSnapshot.crmUf, encryptText(actorSnapshot.rqe),
+            encryptText(actorSnapshot.matricula), encryptText(actorSnapshot.coren), actorSnapshot.corenUf,
+            shiftDate, encryptText(hvInfo.label), pesoHojeRaw, pesoAnteriorG, pesoAnteriorAt, weightMetrics.pn,
             weightMetrics.variacaoPnPct, weightMetrics.variacaoDiariaG, weightMetrics.variacaoDiariaPct,
-            JSON.stringify(clinicalData), generatedText, reviewStatus, now.toISOString()
+            encryptJson(clinicalData), encryptText(generatedText), reviewStatus, now.toISOString()
         ]
     );
 
     await tx.query(
         `UPDATE patients SET leito = $1, static_data = $2::jsonb, updated_at = NOW() WHERE id = $3`,
-        [nextLeito, JSON.stringify(updatedStatic), patient.id]
+        [encryptText(nextLeito), encryptJson(updatedStatic), patient.id]
     );
 
     const createSummary = {
@@ -228,6 +232,7 @@ async function createEvolutionInTx(tx, { patient, staticData, body, user, timezo
         conduta: { label: 'Conduta', before: '(novo)', after: clinicalData.conduta || '--' }
     };
 
+    const encryptedActorSnapshotJson = encryptJson(actorSnapshot);
     await tx.query(
         `INSERT INTO evolution_audit_logs (
             id, entity_type, entity_id, patient_id, group_id, action, actor_id, actor_snapshot, changed_fields, occurred_at, client_ip
@@ -238,8 +243,8 @@ async function createEvolutionInTx(tx, { patient, staticData, body, user, timezo
             patient.id,
             patient.group_id,
             user.id,
-            JSON.stringify(actorSnapshot),
-            JSON.stringify(createSummary),
+            encryptedActorSnapshotJson,
+            encryptJson(createSummary),
             now.toISOString(),
             clientIp || null
         ]
@@ -255,15 +260,49 @@ async function createEvolutionInTx(tx, { patient, staticData, body, user, timezo
                 patient.id,
                 patient.group_id,
                 user.id,
-                JSON.stringify(actorSnapshot),
-                JSON.stringify(serologyDiff),
+                encryptedActorSnapshotJson,
+                encryptJson(serologyDiff),
                 now.toISOString(),
                 clientIp || null
             ]
         );
     }
 
-    return rows[0];
+    await recordBackupSnapshot(tx, {
+        actor: user,
+        eventCategory: 'evolution',
+        action: 'EVOLUTION_CREATE',
+        entityType: 'evolution',
+        entityId: evoId,
+        groupId: patient.group_id,
+        groupName,
+        patientId: patient.id,
+        patientName: patientNome,
+        leito: nextLeito || '',
+        snapshotData: {
+            evolutionId: evoId,
+            leito: nextLeito || '',
+            shiftDate,
+            hvLabel: hvInfo.label,
+            pesoHoje: pesoHojeRaw,
+            pesoAnteriorG,
+            variacaoPnPct: weightMetrics.variacaoPnPct,
+            reviewStatus,
+            clinicalData,
+            generatedText,
+            patientStaticData: updatedStatic
+        },
+        req: req || (clientIp ? { ip: clientIp } : null),
+        occurredAt: now
+    });
+
+    return {
+        ...rows[0],
+        author_name: actorSnapshot.name,
+        hv_label: hvInfo.label,
+        clinical_data: clinicalData,
+        generated_text: generatedText
+    };
 }
 
 module.exports = {

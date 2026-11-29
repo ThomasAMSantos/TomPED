@@ -4,6 +4,8 @@ const { query, withTransaction } = require('../db');
 const { requireAuth, formatActorCredentials } = require('../auth');
 const { getPlan, hasReachedLimit, getEffectiveMemberClinicalLimits } = require('../plans');
 const { safeTimezone } = require('../clinical');
+const { decryptText } = require('../cryptoStore');
+const { recordBackupSnapshot } = require('../backupService');
 
 const router = express.Router();
 
@@ -76,12 +78,12 @@ router.get('/groups', requireAuth, async (req, res, next) => {
             hospitalName: r.hospital_name,
             sectorType: r.sector_type,
             ownerId: r.owner_id,
-            ownerName: r.owner_name,
+            ownerName: decryptText(r.owner_name),
             ownerCredentials: formatActorCredentials({
                 roleType: 'doctor',
-                crm: r.owner_crm,
+                crm: decryptText(r.owner_crm),
                 crmUf: r.owner_crm_uf,
-                rqe: r.owner_rqe
+                rqe: decryptText(r.owner_rqe)
             }),
             timezone: r.timezone,
             planTier: r.plan_tier,
@@ -146,6 +148,20 @@ router.post('/groups', requireAuth, async (req, res, next) => {
                  VALUES ($1, $2, $3, 'owner', 'active')`,
                 [membershipId, groupId, req.user.id]
             );
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'group',
+                action: 'GROUP_CREATE',
+                entityType: 'group',
+                entityId: groupId,
+                groupId,
+                groupName: name,
+                snapshotData: {
+                    group: rows[0],
+                    ownerMembershipId: membershipId
+                },
+                req
+            });
             return rows[0];
         });
 
@@ -190,14 +206,23 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
         const members = membersRes.rows.map((m) => ({
             membershipId: m.id,
             userId: m.user_id,
-            name: m.name,
-            email: m.email,
+            name: decryptText(m.name),
+            email: decryptText(m.email),
             roleType: m.role_type,
             memberRole: m.member_role,
             status: m.status,
             proUnlimitedAccess: Boolean(m.pro_unlimited_access),
             joinedAt: m.joined_at,
-            credentials: formatActorCredentials(m)
+            credentials: formatActorCredentials({
+                roleType: m.role_type,
+                crm: decryptText(m.crm),
+                crmUf: m.crm_uf,
+                rqe: decryptText(m.rqe),
+                matricula: decryptText(m.matricula),
+                institution: decryptText(m.institution),
+                coren: decryptText(m.coren),
+                corenUf: m.coren_uf
+            })
         }));
 
         let invites = [];
@@ -218,7 +243,7 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
                 maxUses: i.max_uses,
                 usesCount: i.uses_count,
                 expiresAt: i.expires_at,
-                createdByName: i.created_by_name,
+                createdByName: decryptText(i.created_by_name),
                 createdAt: i.created_at
             }));
         }
@@ -304,6 +329,22 @@ router.post('/groups/:groupId/invites', requireAuth, async (req, res, next) => {
         );
 
         const inv = rows[0];
+        await recordBackupSnapshot({ query }, {
+            actor: req.user,
+            eventCategory: 'team',
+            action: 'INVITE_CREATE',
+            entityType: 'invite',
+            entityId: inv.id,
+            groupId: membership.group_id,
+            groupName: membership.group_name,
+            snapshotData: {
+                assignedRole,
+                label,
+                maxUses,
+                expiresAt
+            },
+            req
+        });
         res.status(201).json({
             invite: {
                 id: inv.id,
@@ -332,6 +373,17 @@ router.delete('/groups/:groupId/invites/:inviteId', requireAuth, async (req, res
             'UPDATE group_invites SET is_active = FALSE WHERE id = $1 AND group_id = $2',
             [req.params.inviteId, req.params.groupId]
         );
+        await recordBackupSnapshot({ query }, {
+            actor: req.user,
+            eventCategory: 'team',
+            action: 'INVITE_REVOKE',
+            entityType: 'invite',
+            entityId: req.params.inviteId,
+            groupId: membership.group_id,
+            groupName: membership.group_name,
+            snapshotData: { inviteId: req.params.inviteId },
+            req
+        });
         res.json({ ok: true });
     } catch (err) {
         next(err);
@@ -374,12 +426,12 @@ router.get('/invites/:token', async (req, res, next) => {
                 assignedRole: inv.assigned_role,
                 label: inv.label,
                 requiresApproval: inv.require_invite_approval,
-                creatorName: inv.creator_name,
+                creatorName: decryptText(inv.creator_name),
                 creatorCredentials: formatActorCredentials({
                     roleType: 'doctor',
-                    crm: inv.creator_crm,
+                    crm: decryptText(inv.creator_crm),
                     crmUf: inv.creator_crm_uf,
-                    rqe: inv.creator_rqe
+                    rqe: decryptText(inv.creator_rqe)
                 }),
                 valid,
                 reason: groupDeleted
@@ -471,20 +523,40 @@ router.post('/invites/:token/accept', requireAuth, async (req, res, next) => {
                 }
             }
 
+            let membershipId;
             if (existingMem.rows.length > 0) {
+                membershipId = existingMem.rows[0].id;
                 await tx.query(
                     'UPDATE group_memberships SET member_role = $1, status = $2, joined_at = NOW() WHERE id = $3',
-                    [targetRole, targetStatus, existingMem.rows[0].id]
+                    [targetRole, targetStatus, membershipId]
                 );
             } else {
+                membershipId = crypto.randomUUID();
                 await tx.query(
                     `INSERT INTO group_memberships (id, group_id, user_id, member_role, status)
                      VALUES ($1, $2, $3, $4, $5)`,
-                    [crypto.randomUUID(), inv.group_id, req.user.id, targetRole, targetStatus]
+                    [membershipId, inv.group_id, req.user.id, targetRole, targetStatus]
                 );
             }
 
             await tx.query('UPDATE group_invites SET uses_count = uses_count + 1 WHERE id = $1', [inv.id]);
+
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'team',
+                action: 'MEMBER_JOIN',
+                entityType: 'membership',
+                entityId: membershipId,
+                groupId: inv.group_id,
+                groupName: inv.group_name,
+                snapshotData: {
+                    membershipId,
+                    memberRole: targetRole,
+                    status: targetStatus,
+                    inviteId: inv.id
+                },
+                req
+            });
 
             return {
                 statusCode: 200,
@@ -586,6 +658,23 @@ router.patch('/groups/:groupId/members/:membershipId', requireAuth, async (req, 
                 [nextStatus, nextProAccess, target.id]
             );
 
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'team',
+                action: hasProToggle && req.body.status === undefined ? 'MEMBER_PRO_SEAT_UPDATE' : 'MEMBER_STATUS_UPDATE',
+                entityType: 'membership',
+                entityId: target.id,
+                groupId: membership.group_id,
+                groupName: membership.group_name,
+                snapshotData: {
+                    targetMembershipId: target.id,
+                    targetUserId: target.user_id,
+                    status: { before: target.status, after: nextStatus },
+                    proUnlimitedAccess: { before: Boolean(target.pro_unlimited_access), after: nextProAccess }
+                },
+                req
+            });
+
             return { statusCode: 200, data: { ok: true, status: nextStatus, proUnlimitedAccess: nextProAccess } };
         });
 
@@ -615,6 +704,17 @@ router.post('/groups/:groupId/leave', requireAuth, async (req, res, next) => {
             "UPDATE group_memberships SET status = 'revoked', pro_unlimited_access = FALSE WHERE id = $1",
             [membership.id]
         );
+        await recordBackupSnapshot({ query }, {
+            actor: req.user,
+            eventCategory: 'team',
+            action: 'MEMBER_LEAVE',
+            entityType: 'membership',
+            entityId: membership.id,
+            groupId: membership.group_id,
+            groupName: membership.group_name,
+            snapshotData: { previousRole: membership.member_role },
+            req
+        });
 
         res.json({ ok: true, message: 'Você saiu do grupo e liberou sua vaga na equipe.' });
     } catch (err) {
@@ -648,6 +748,21 @@ router.delete('/groups/:groupId', requireAuth, async (req, res, next) => {
                 'UPDATE group_memberships SET pro_unlimited_access = FALSE WHERE group_id = $1 AND pro_unlimited_access = TRUE',
                 [req.params.groupId]
             );
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'group',
+                action: 'GROUP_DELETE',
+                entityType: 'group',
+                entityId: membership.group_id,
+                groupId: membership.group_id,
+                groupName: membership.group_name,
+                snapshotData: {
+                    archivedForLgpd: true,
+                    hospitalName: membership.hospital_name,
+                    sectorType: membership.sector_type
+                },
+                req
+            });
         });
 
         res.json({

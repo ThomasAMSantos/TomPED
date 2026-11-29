@@ -2,8 +2,9 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
-const { query } = require('../db');
+const { query, withTransaction, getDbMode } = require('../db');
 const {
+    DUMMY_PASSWORD_HASH,
     hashPassword,
     verifyPassword,
     signToken,
@@ -14,8 +15,9 @@ const {
     loadCurrentUser,
     requireAuth
 } = require('../auth');
-const { getDbMode } = require('../db');
 const { getAllPlans } = require('../plans');
+const { blindHash, encryptText } = require('../cryptoStore');
+const { recordBackupSnapshot, sanitizeSnapshotUser } = require('../backupService');
 
 function getPrivateBundleVersion() {
     try {
@@ -75,7 +77,11 @@ router.post('/register', async (req, res, next) => {
             return res.status(400).json({ error: prof.error });
         }
 
-        const existing = await query('SELECT id FROM users WHERE email = $1 LIMIT 1', [email]);
+        const emailHash = blindHash(email);
+        const existing = await query(
+            'SELECT id FROM users WHERE email_hash = $1 OR email = $2 LIMIT 1',
+            [emailHash, email]
+        );
         if (existing.rows.length > 0) {
             return res.status(409).json({ error: 'Já existe uma conta cadastrada com este e-mail.' });
         }
@@ -84,22 +90,52 @@ router.post('/register', async (req, res, next) => {
         const passwordHash = hashPassword(password);
         const { roleType, crm, crmUf, rqe, matricula, institution, coren, corenUf } = prof.data;
 
-        const { rows } = await query(
-            `INSERT INTO users (
-                id, name, email, phone, password_hash, role_type,
-                crm, crm_uf, rqe, matricula, institution, coren, coren_uf,
-                plan_tier, subscription_status, lgpd_accepted_at
-            ) VALUES (
-                $1, $2, $3, $4, $5, $6,
-                $7, $8, $9, $10, $11, $12, $13,
-                'free', 'active', NOW()
-            ) RETURNING *`,
-            [userId, name, email, phone, passwordHash, roleType, crm, crmUf, rqe, matricula, institution, coren, corenUf]
-        );
+        const user = await withTransaction(async (tx) => {
+            const { rows } = await tx.query(
+                `INSERT INTO users (
+                    id, name, email, email_hash, phone, password_hash, role_type,
+                    crm, crm_uf, rqe, matricula, institution, coren, coren_uf,
+                    plan_tier, subscription_status, token_version, lgpd_accepted_at
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6, $7,
+                    $8, $9, $10, $11, $12, $13, $14,
+                    'free', 'active', 1, NOW()
+                ) RETURNING *`,
+                [
+                    userId,
+                    encryptText(name),
+                    encryptText(email),
+                    emailHash,
+                    encryptText(phone),
+                    passwordHash,
+                    roleType,
+                    encryptText(crm),
+                    crmUf,
+                    encryptText(rqe),
+                    encryptText(matricula),
+                    encryptText(institution),
+                    encryptText(coren),
+                    corenUf
+                ]
+            );
+            const registered = sanitizeUser(rows[0]);
+            await recordBackupSnapshot(tx, {
+                actor: registered,
+                eventCategory: 'auth',
+                action: 'REGISTER',
+                entityType: 'user',
+                entityId: registered.id,
+                snapshotData: {
+                    user: sanitizeSnapshotUser(registered),
+                    lgpdAcceptedAt: registered.lgpdAcceptedAt
+                },
+                req
+            });
+            return registered;
+        });
 
-        const user = sanitizeUser(rows[0]);
-        const token = signToken({ sub: user.id, roleType: user.roleType });
-        setSessionCookie(res, token);
+        const token = signToken({ sub: user.id, roleType: user.roleType, tv: user.tokenVersion });
+        setSessionCookie(res, token, req);
 
         res.status(201).json({
             user,
@@ -122,14 +158,29 @@ router.post('/login', async (req, res, next) => {
             return res.status(400).json({ error: 'Informe e-mail e senha.' });
         }
 
-        const { rows } = await query('SELECT * FROM users WHERE email = $1 LIMIT 1', [email]);
-        if (rows.length === 0 || !verifyPassword(password, rows[0].password_hash)) {
+        const emailHash = blindHash(email);
+        const { rows } = await query(
+            'SELECT * FROM users WHERE email_hash = $1 OR email = $2 LIMIT 1',
+            [emailHash, email]
+        );
+        const hashToVerify = rows[0] ? rows[0].password_hash : DUMMY_PASSWORD_HASH;
+        const passwordValid = verifyPassword(password, hashToVerify);
+        if (rows.length === 0 || !passwordValid) {
             return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
         }
 
         const user = sanitizeUser(rows[0]);
-        const token = signToken({ sub: user.id, roleType: user.roleType });
-        setSessionCookie(res, token);
+        await recordBackupSnapshot({ query }, {
+            actor: user,
+            eventCategory: 'auth',
+            action: 'LOGIN',
+            entityType: 'user',
+            entityId: user.id,
+            snapshotData: { email: user.email, roleType: user.roleType },
+            req
+        });
+        const token = signToken({ sub: user.id, roleType: user.roleType, tv: user.tokenVersion });
+        setSessionCookie(res, token, req);
 
         res.json({
             user,
@@ -144,7 +195,7 @@ router.post('/login', async (req, res, next) => {
 });
 
 router.post('/logout', (req, res) => {
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     res.json({ ok: true });
 });
 
@@ -181,8 +232,12 @@ router.patch('/profile', requireAuth, async (req, res, next) => {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
             return res.status(400).json({ error: 'Informe um e-mail válido.' });
         }
+        const emailHash = blindHash(email);
         if (email !== req.user.email) {
-            const dup = await query('SELECT id FROM users WHERE email = $1 AND id <> $2 LIMIT 1', [email, req.user.id]);
+            const dup = await query(
+                'SELECT id FROM users WHERE (email_hash = $1 OR email = $2) AND id <> $3 LIMIT 1',
+                [emailHash, email, req.user.id]
+            );
             if (dup.rows.length > 0) {
                 return res.status(409).json({ error: 'Este e-mail já está em uso por outra conta.' });
             }
@@ -216,20 +271,58 @@ router.patch('/profile', requireAuth, async (req, res, next) => {
             nextPasswordHash = hashPassword(newPass);
         }
 
-        const { rows } = await query(
-            `UPDATE users
-             SET email = $1,
-                 phone = $2,
-                 rqe = $3,
-                 institution = $4,
-                 password_hash = COALESCE($5, password_hash),
-                 updated_at = NOW()
-             WHERE id = $6
-             RETURNING *`,
-            [email, phone, rqe, institution, nextPasswordHash, req.user.id]
-        );
+        const tokenBump = nextPasswordHash ? 1 : 0;
+        const updated = await withTransaction(async (tx) => {
+            const { rows } = await tx.query(
+                `UPDATE users
+                 SET email = $1,
+                     email_hash = $2,
+                     phone = $3,
+                     rqe = $4,
+                     institution = $5,
+                     password_hash = COALESCE($6, password_hash),
+                     token_version = token_version + $7,
+                     updated_at = NOW()
+                 WHERE id = $8
+                 RETURNING *`,
+                [
+                    encryptText(email),
+                    emailHash,
+                    encryptText(phone),
+                    encryptText(rqe),
+                    encryptText(institution),
+                    nextPasswordHash,
+                    tokenBump,
+                    req.user.id
+                ]
+            );
+            const cleanUpdated = sanitizeUser(rows[0]);
+            await recordBackupSnapshot(tx, {
+                actor: cleanUpdated,
+                eventCategory: 'profile',
+                action: 'PROFILE_UPDATE',
+                entityType: 'user',
+                entityId: cleanUpdated.id,
+                snapshotData: {
+                    before: sanitizeSnapshotUser(req.user),
+                    after: sanitizeSnapshotUser(cleanUpdated),
+                    passwordChanged: Boolean(nextPasswordHash)
+                },
+                req
+            });
+            return cleanUpdated;
+        });
 
-        res.json({ user: sanitizeUser(rows[0]) });
+        if (nextPasswordHash) {
+            const refreshedToken = signToken({
+                sub: updated.id,
+                roleType: updated.roleType,
+                tv: updated.tokenVersion
+            });
+            setSessionCookie(res, refreshedToken, req);
+        }
+
+        res.json({ user: updated });
     } catch (err) {
         next(err);
     }

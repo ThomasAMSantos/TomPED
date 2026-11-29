@@ -9,7 +9,7 @@ async function start() {
     const app = createApp();
     const server = app.listen(PORT, () => {
         console.log(`\n🩺 TomPED Neonatologia rodando em http://localhost:${PORT}`);
-        console.log(`🗄️  Banco ativo: ${getDbMode() === 'neon_postgres' ? 'PostgreSQL / Neon (DATABASE_URL)' : 'PostgreSQL local embutido (PGlite em ./data/tomped-pg)'}\n`);
+        console.log(`🗄️  Banco ativo: ${getDbMode() === 'neon_postgres' ? 'Neon PostgreSQL (nuvem)' : 'Modo memória (somente testes)'}\n`);
     });
 
     const shutdown = async () => {

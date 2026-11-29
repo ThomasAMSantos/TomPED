@@ -22,11 +22,13 @@ const {
     sanitizeSerologyAndTyping
 } = require('../clinical');
 const { computeObjectDiff } = require('../diff');
+const { encryptText, decryptText, encryptJson } = require('../cryptoStore');
 const {
     buildClinicalPayload,
     mergePatientStaticProgress,
     createEvolutionInTx
 } = require('../evolutionService');
+const { recordBackupSnapshot } = require('../backupService');
 
 const router = express.Router();
 
@@ -74,7 +76,9 @@ router.post('/patients/:patientId/evolutions', requireAuth, async (req, res, nex
                 body: req.body,
                 user: req.user,
                 timezone: membership.timezone,
-                clientIp: req.ip
+                clientIp: req.ip,
+                groupName: membership.group_name,
+                req
             });
         });
 
@@ -120,10 +124,12 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
 
         const patientRes = await query('SELECT * FROM patients WHERE id = $1 LIMIT 1', [existing.patient_id]);
         const patient = patientRes.rows[0];
+        const patientLeito = decryptText(patient.leito);
+        const patientNome = decryptText(patient.nome);
         const oldStatic = parseJson(patient.static_data, {});
         const oldClinical = parseJson(existing.clinical_data, {});
         const nextClinical = buildClinicalPayload(req.body, oldStatic);
-        if (!nextClinical.leito) nextClinical.leito = patient.leito;
+        if (!nextClinical.leito) nextClinical.leito = patientLeito;
 
         const nextPesoHoje = req.body.pesoHoje !== undefined && req.body.pesoHoje !== '' && req.body.pesoHoje !== null
             ? Math.round(Number(req.body.pesoHoje))
@@ -145,7 +151,11 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
         );
 
         if (Object.keys(diff).length === 0 && Object.keys(serologyDiff).length === 0) {
-            return res.json({ ok: true, unchanged: true, evolution: { id: existing.id, generatedText: existing.generated_text } });
+            return res.json({
+                ok: true,
+                unchanged: true,
+                evolution: { id: existing.id, generatedText: decryptText(existing.generated_text) }
+            });
         }
 
         const plan = getPlan(membership.plan_tier);
@@ -153,7 +163,7 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
         const now = new Date();
         const actorSnapshot = buildActorSnapshot(req.user);
         const updatedStatic = mergePatientStaticProgress(oldStatic, nextClinical, req.body.staticUpdates);
-        const nextLeito = nextClinical.leito || patient.leito;
+        const nextLeito = nextClinical.leito || patientLeito;
 
         const hvInfo = calculateHV(updatedStatic.dataNasc, updatedStatic.horaNasc, existing.created_at, membership.timezone);
         const weightMetrics = calculateWeightMetrics({
@@ -168,18 +178,18 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
         const existingReviewer = parseJson(existing.reviewed_by_snapshot, null);
         const originalAuthor = {
             id: existing.author_id,
-            name: existing.author_name,
+            name: decryptText(existing.author_name),
             roleType: existing.author_role_type,
-            crm: existing.author_crm,
+            crm: decryptText(existing.author_crm),
             crmUf: existing.author_crm_uf,
-            rqe: existing.author_rqe,
-            matricula: existing.author_matricula,
-            coren: existing.author_coren,
+            rqe: decryptText(existing.author_rqe),
+            matricula: decryptText(existing.author_matricula),
+            coren: decryptText(existing.author_coren),
             corenUf: existing.author_coren_uf
         };
 
         const generatedText = generateClinicalReportText({
-            patient: { ...patient, leito: nextLeito, static_data: updatedStatic },
+            patient: { ...patient, nome: patientNome, leito: nextLeito, static_data: updatedStatic },
             clinicalData: nextClinical,
             weightMetrics,
             hvInfo,
@@ -220,15 +230,15 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
                      clinical_data = $6::jsonb, generated_text = $7, updated_at = $8
                  WHERE id = $9`,
                 [
-                    hvInfo.label, nextPesoHoje, weightMetrics.variacaoPnPct,
+                    encryptText(hvInfo.label), nextPesoHoje, weightMetrics.variacaoPnPct,
                     weightMetrics.variacaoDiariaG, weightMetrics.variacaoDiariaPct,
-                    JSON.stringify(nextClinical), generatedText, now.toISOString(), existing.id
+                    encryptJson(nextClinical), encryptText(generatedText), now.toISOString(), existing.id
                 ]
             );
 
             await tx.query(
                 `UPDATE patients SET leito = $1, static_data = $2::jsonb, updated_at = NOW() WHERE id = $3`,
-                [nextLeito, JSON.stringify(updatedStatic), patient.id]
+                [encryptText(nextLeito), encryptJson(updatedStatic), patient.id]
             );
 
             await tx.query(
@@ -241,12 +251,43 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
                     patient.id,
                     existing.group_id,
                     req.user.id,
-                    JSON.stringify(actorSnapshot),
-                    JSON.stringify({ ...diff, ...serologyDiff }),
+                    encryptJson(actorSnapshot),
+                    encryptJson({ ...diff, ...serologyDiff }),
                     now.toISOString(),
                     req.ip || null
                 ]
             );
+
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'evolution',
+                action: 'EVOLUTION_UPDATE',
+                entityType: 'evolution',
+                entityId: existing.id,
+                groupId: existing.group_id,
+                groupName: membership.group_name,
+                patientId: patient.id,
+                patientName: patientNome,
+                leito: nextLeito || '',
+                snapshotData: {
+                    evolutionId: existing.id,
+                    before: {
+                        leito: patientLeito,
+                        pesoAtualG: existing.peso_atual_g,
+                        clinicalData: oldClinical,
+                        generatedText: decryptText(existing.generated_text)
+                    },
+                    after: {
+                        leito: nextLeito,
+                        pesoAtualG: nextPesoHoje,
+                        clinicalData: nextClinical,
+                        generatedText
+                    },
+                    changedFields: { ...diff, ...serologyDiff }
+                },
+                req,
+                occurredAt: now
+            });
         });
 
         res.json({
@@ -283,6 +324,8 @@ router.post('/evolutions/:evolutionId/co-sign', requireAuth, async (req, res, ne
 
         const patientRes = await query('SELECT * FROM patients WHERE id = $1 LIMIT 1', [existing.patient_id]);
         const patient = patientRes.rows[0];
+        const patientLeito = decryptText(patient.leito);
+        const patientNome = decryptText(patient.nome);
         const staticData = parseJson(patient.static_data, {});
         const clinicalData = parseJson(existing.clinical_data, {});
         const reviewerSnapshot = buildActorSnapshot(req.user);
@@ -300,18 +343,18 @@ router.post('/evolutions/:evolutionId/co-sign', requireAuth, async (req, res, ne
         const syphilisResult = evaluateSyphilisMS(staticData, clinicalData);
         const authorSnapshot = {
             id: existing.author_id,
-            name: existing.author_name,
+            name: decryptText(existing.author_name),
             roleType: existing.author_role_type,
-            crm: existing.author_crm,
+            crm: decryptText(existing.author_crm),
             crmUf: existing.author_crm_uf,
-            rqe: existing.author_rqe,
-            matricula: existing.author_matricula,
-            coren: existing.author_coren,
+            rqe: decryptText(existing.author_rqe),
+            matricula: decryptText(existing.author_matricula),
+            coren: decryptText(existing.author_coren),
             corenUf: existing.author_coren_uf
         };
 
         const generatedText = generateClinicalReportText({
-            patient: { ...patient, static_data: staticData },
+            patient: { ...patient, nome: patientNome, leito: patientLeito, static_data: staticData },
             clinicalData,
             weightMetrics,
             hvInfo,
@@ -330,7 +373,7 @@ router.post('/evolutions/:evolutionId/co-sign', requireAuth, async (req, res, ne
                  SET review_status = 'reviewed', reviewed_by = $1, reviewed_by_snapshot = $2::jsonb,
                      reviewed_at = $3, generated_text = $4, updated_at = $3
                  WHERE id = $5`,
-                [req.user.id, JSON.stringify(reviewerSnapshot), now.toISOString(), generatedText, existing.id]
+                [req.user.id, encryptJson(reviewerSnapshot), now.toISOString(), encryptText(generatedText), existing.id]
             );
 
             await tx.query(
@@ -343,8 +386,8 @@ router.post('/evolutions/:evolutionId/co-sign', requireAuth, async (req, res, ne
                     patient.id,
                     existing.group_id,
                     req.user.id,
-                    JSON.stringify(reviewerSnapshot),
-                    JSON.stringify({
+                    encryptJson(reviewerSnapshot),
+                    encryptJson({
                         review_status: {
                             label: 'Validação Médica (Preceptoria)',
                             before: existing.review_status,
@@ -355,6 +398,28 @@ router.post('/evolutions/:evolutionId/co-sign', requireAuth, async (req, res, ne
                     req.ip || null
                 ]
             );
+
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'evolution',
+                action: 'EVOLUTION_COSIGN',
+                entityType: 'evolution',
+                entityId: existing.id,
+                groupId: existing.group_id,
+                groupName: membership.group_name,
+                patientId: patient.id,
+                patientName: patientNome,
+                leito: patientLeito || '',
+                snapshotData: {
+                    evolutionId: existing.id,
+                    authorName: authorSnapshot.name,
+                    previousStatus: existing.review_status,
+                    newStatus: 'reviewed',
+                    generatedText
+                },
+                req,
+                occurredAt: now
+            });
         });
 
         res.json({ ok: true, generatedText });

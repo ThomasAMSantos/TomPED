@@ -16,7 +16,9 @@ const {
     collectPendingWorkups
 } = require('../clinical');
 const { computeObjectDiff } = require('../diff');
+const { encryptText, decryptText, encryptJson } = require('../cryptoStore');
 const { createEvolutionInTx } = require('../evolutionService');
+const { recordBackupSnapshot } = require('../backupService');
 
 const router = express.Router();
 
@@ -238,8 +240,8 @@ router.get('/groups/:groupId/patients', requireAuth, async (req, res, next) => {
             return {
                 id: p.id,
                 groupId: p.group_id,
-                leito: p.leito,
-                nome: p.nome,
+                leito: decryptText(p.leito),
+                nome: decryptText(p.nome),
                 status: p.status,
                 staticData,
                 hvInfo,
@@ -252,19 +254,19 @@ router.get('/groups/:groupId/patients', requireAuth, async (req, res, next) => {
                 dischargedAt: p.discharged_at,
                 lastEvolution: latest ? {
                     id: latest.id,
-                    authorName: latest.author_name,
+                    authorName: decryptText(latest.author_name),
                     authorRoleType: latest.author_role_type,
                     authorCredentials: formatActorCredentials({
                         roleType: latest.author_role_type,
-                        crm: latest.author_crm,
+                        crm: decryptText(latest.author_crm),
                         crmUf: latest.author_crm_uf,
-                        rqe: latest.author_rqe,
-                        matricula: latest.author_matricula,
-                        coren: latest.author_coren,
+                        rqe: decryptText(latest.author_rqe),
+                        matricula: decryptText(latest.author_matricula),
+                        coren: decryptText(latest.author_coren),
                         corenUf: latest.author_coren_uf
                     }),
                     shiftDate: latest.shift_date,
-                    hvLabel: latest.hv_label,
+                    hvLabel: decryptText(latest.hv_label),
                     pesoAtualG: latest.peso_atual_g,
                     pesoAnteriorG: latest.peso_anterior_g,
                     variacaoPnPct: latest.variacao_pn_pct !== null ? Number(latest.variacao_pn_pct) : null,
@@ -273,6 +275,15 @@ router.get('/groups/:groupId/patients', requireAuth, async (req, res, next) => {
                     createdAt: latest.created_at
                 } : null
             };
+        });
+
+        patients.sort((a, b) => {
+            const aActive = a.status === 'internado' ? 0 : 1;
+            const bActive = b.status === 'internado' ? 0 : 1;
+            if (aActive !== bActive) return aActive - bActive;
+            const leitoCmp = String(a.leito || '').localeCompare(String(b.leito || ''), 'pt-BR', { numeric: true, sensitivity: 'base' });
+            if (leitoCmp !== 0) return leitoCmp;
+            return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
         });
 
         res.json({ patients, todayShiftDate });
@@ -318,7 +329,7 @@ router.post('/groups/:groupId/patients', requireAuth, async (req, res, next) => 
                 `INSERT INTO patients (id, group_id, leito, nome, status, static_data, created_by)
                  VALUES ($1, $2, $3, $4, 'internado', $5::jsonb, $6)
                  RETURNING *`,
-                [patientId, req.params.groupId, leito, nome, JSON.stringify(staticData), req.user.id]
+                [patientId, req.params.groupId, encryptText(leito), encryptText(nome), encryptJson(staticData), req.user.id]
             );
 
             await tx.query(
@@ -330,8 +341,8 @@ router.post('/groups/:groupId/patients', requireAuth, async (req, res, next) => 
                     patientId,
                     req.params.groupId,
                     req.user.id,
-                    JSON.stringify(actorSnapshot),
-                    JSON.stringify({
+                    encryptJson(actorSnapshot),
+                    encryptJson({
                         leito: { label: 'Leito', before: '(novo)', after: leito || '--' },
                         nome: { label: 'Nome do Paciente', before: '(novo)', after: nome },
                         pn: { label: 'Peso ao Nascer (g)', before: '(novo)', after: staticData.pn || '--' }
@@ -339,6 +350,26 @@ router.post('/groups/:groupId/patients', requireAuth, async (req, res, next) => 
                     req.ip || null
                 ]
             );
+
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'patient',
+                action: 'PATIENT_ADMIT',
+                entityType: 'patient',
+                entityId: patientId,
+                groupId: req.params.groupId,
+                groupName: membership.group_name,
+                patientId,
+                patientName: nome,
+                leito,
+                snapshotData: {
+                    status: 'internado',
+                    leito,
+                    nome,
+                    staticData
+                },
+                req
+            });
 
             let createdEvolution = null;
             if (initialEvolutionBody) {
@@ -348,7 +379,9 @@ router.post('/groups/:groupId/patients', requireAuth, async (req, res, next) => 
                     body: { leito, ...initialEvolutionBody },
                     user: req.user,
                     timezone: membership.timezone,
-                    clientIp: req.ip
+                    clientIp: req.ip,
+                    groupName: membership.group_name,
+                    req
                 });
             }
 
@@ -363,16 +396,16 @@ router.post('/groups/:groupId/patients', requireAuth, async (req, res, next) => 
             patient: {
                 id: result.patient.id,
                 groupId: result.patient.group_id,
-                leito: result.patient.leito,
-                nome: result.patient.nome,
+                leito: decryptText(result.patient.leito),
+                nome: decryptText(result.patient.nome),
                 status: result.patient.status,
                 staticData: parseJson(result.patient.static_data, {})
             },
             evolution: result.evolution ? {
                 id: result.evolution.id,
-                generatedText: result.evolution.generated_text,
+                generatedText: decryptText(result.evolution.generated_text),
                 shiftDate: result.evolution.shift_date,
-                hvLabel: result.evolution.hv_label,
+                hvLabel: decryptText(result.evolution.hv_label),
                 pesoAtualG: result.evolution.peso_atual_g
             } : null
         });
@@ -471,7 +504,7 @@ router.post('/groups/:groupId/patients/import-legacy', requireAuth, async (req, 
                 await tx.query(
                     `INSERT INTO patients (id, group_id, leito, nome, status, static_data, created_by)
                      VALUES ($1, $2, $3, $4, 'internado', $5::jsonb, $6)`,
-                    [patientId, req.params.groupId, leito, nome, JSON.stringify(staticData), req.user.id]
+                    [patientId, req.params.groupId, encryptText(leito), encryptText(nome), encryptJson(staticData), req.user.id]
                 );
 
                 const pesoHoje = f.pesoHoje ? Number(f.pesoHoje) : null;
@@ -530,10 +563,10 @@ router.post('/groups/:groupId/patients/import-legacy', requireAuth, async (req, 
                          )`,
                         [
                             evoId, patientId, req.params.groupId, req.user.id,
-                            actorSnapshot.name, actorSnapshot.roleType, actorSnapshot.crm, actorSnapshot.crmUf, actorSnapshot.rqe,
-                            actorSnapshot.matricula, actorSnapshot.coren, actorSnapshot.corenUf,
-                            shiftDate, hvInfo.label, pesoHoje, weightMetrics.pn, weightMetrics.variacaoPnPct,
-                            JSON.stringify(clinicalData), generatedText, reviewStatus
+                            encryptText(actorSnapshot.name), actorSnapshot.roleType, encryptText(actorSnapshot.crm), actorSnapshot.crmUf, encryptText(actorSnapshot.rqe),
+                            encryptText(actorSnapshot.matricula), encryptText(actorSnapshot.coren), actorSnapshot.corenUf,
+                            shiftDate, encryptText(hvInfo.label), pesoHoje, weightMetrics.pn, weightMetrics.variacaoPnPct,
+                            encryptJson(clinicalData), encryptText(generatedText), reviewStatus
                         ]
                     );
                 }
@@ -547,11 +580,32 @@ router.post('/groups/:groupId/patients/import-legacy', requireAuth, async (req, 
                         patientId,
                         req.params.groupId,
                         req.user.id,
-                        JSON.stringify(actorSnapshot),
-                        JSON.stringify({ origem: { label: 'Origem', before: 'LocalStorage legado', after: 'Importado para o grupo' } }),
+                        encryptJson(actorSnapshot),
+                        encryptJson({ origem: { label: 'Origem', before: 'LocalStorage legado', after: 'Importado para o grupo' } }),
                         req.ip || null
                     ]
                 );
+
+                await recordBackupSnapshot(tx, {
+                    actor: req.user,
+                    eventCategory: 'patient',
+                    action: 'PATIENT_IMPORT',
+                    entityType: 'patient',
+                    entityId: patientId,
+                    groupId: req.params.groupId,
+                    groupName: membership.group_name,
+                    patientId,
+                    patientName: nome,
+                    leito,
+                    snapshotData: {
+                        status: 'internado',
+                        leito,
+                        nome,
+                        staticData,
+                        pesoHoje
+                    },
+                    req
+                });
 
                 importedCount++;
             }
@@ -610,13 +664,13 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
             const reviewerSnapshot = parseJson(e.reviewed_by_snapshot, null);
             const authorSnapshot = {
                 id: e.author_id,
-                name: e.author_name,
+                name: decryptText(e.author_name),
                 roleType: e.author_role_type,
-                crm: e.author_crm,
+                crm: decryptText(e.author_crm),
                 crmUf: e.author_crm_uf,
-                rqe: e.author_rqe,
-                matricula: e.author_matricula,
-                coren: e.author_coren,
+                rqe: decryptText(e.author_rqe),
+                matricula: decryptText(e.author_matricula),
+                coren: decryptText(e.author_coren),
                 corenUf: e.author_coren_uf
             };
             const isAuthor = e.author_id === req.user.id;
@@ -628,12 +682,12 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
                 patientId: e.patient_id,
                 groupId: e.group_id,
                 authorId: e.author_id,
-                authorName: e.author_name,
+                authorName: authorSnapshot.name,
                 authorRoleType: e.author_role_type,
                 authorCredentials: formatActorCredentials(authorSnapshot),
                 authorSnapshot,
                 shiftDate: e.shift_date,
-                hvLabel: e.hv_label,
+                hvLabel: decryptText(e.hv_label),
                 pesoAtualG: e.peso_atual_g,
                 pesoAnteriorG: e.peso_anterior_g,
                 pesoAnteriorAt: e.peso_anterior_at,
@@ -642,7 +696,7 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
                 variacaoDiariaG: e.variacao_diaria_g,
                 variacaoDiariaPct: e.variacao_diaria_pct !== null ? Number(e.variacao_diaria_pct) : null,
                 clinicalData,
-                generatedText: e.generated_text,
+                generatedText: decryptText(e.generated_text),
                 reviewStatus: e.review_status,
                 reviewedBy: e.reviewed_by,
                 reviewerCredentials: reviewerSnapshot ? formatActorCredentials(reviewerSnapshot) : null,
@@ -709,8 +763,8 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
             patient: {
                 id: p.id,
                 groupId: p.group_id,
-                leito: p.leito,
-                nome: p.nome,
+                leito: decryptText(p.leito),
+                nome: decryptText(p.nome),
                 status: p.status,
                 staticData,
                 hvInfo,
@@ -776,8 +830,10 @@ router.patch('/patients/:patientId', requireAuth, async (req, res, next) => {
         }
 
         const oldStatic = parseJson(existing.static_data, {});
-        const nextLeito = req.body.leito !== undefined ? String(req.body.leito).trim() : existing.leito;
-        const nextNome = req.body.nome !== undefined ? String(req.body.nome).trim() : existing.nome;
+        const existingLeito = decryptText(existing.leito);
+        const existingNome = decryptText(existing.nome);
+        const nextLeito = req.body.leito !== undefined ? String(req.body.leito).trim() : existingLeito;
+        const nextNome = req.body.nome !== undefined ? String(req.body.nome).trim() : existingNome;
         const nextStatus = req.body.status !== undefined ? String(req.body.status).trim() : existing.status;
 
         if (!nextNome) {
@@ -792,7 +848,7 @@ router.patch('/patients/:patientId', requireAuth, async (req, res, next) => {
             : oldStatic;
 
         const diff = computeObjectDiff(
-            { leito: existing.leito, nome: existing.nome, status: existing.status, ...oldStatic },
+            { leito: existingLeito, nome: existingNome, status: existing.status, ...oldStatic },
             { leito: nextLeito, nome: nextNome, status: nextStatus, ...nextStatic }
         );
 
@@ -825,7 +881,7 @@ router.patch('/patients/:patientId', requireAuth, async (req, res, next) => {
                  SET leito = $1, nome = $2, status = $3, static_data = $4::jsonb,
                      discharged_at = $5, updated_at = NOW()
                  WHERE id = $6`,
-                [nextLeito, nextNome, nextStatus, JSON.stringify(nextStatic), dischargedAt, existing.id]
+                [encryptText(nextLeito), encryptText(nextNome), nextStatus, encryptJson(nextStatic), dischargedAt, existing.id]
             );
 
             if (Object.keys(diff).length > 0) {
@@ -839,12 +895,41 @@ router.patch('/patients/:patientId', requireAuth, async (req, res, next) => {
                         existing.group_id,
                         action,
                         req.user.id,
-                        JSON.stringify(actorSnapshot),
-                        JSON.stringify(diff),
+                        encryptJson(actorSnapshot),
+                        encryptJson(diff),
                         req.ip || null
                     ]
                 );
             }
+
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'patient',
+                action: `PATIENT_${action}`,
+                entityType: 'patient',
+                entityId: existing.id,
+                groupId: existing.group_id,
+                groupName: membership.group_name,
+                patientId: existing.id,
+                patientName: nextNome,
+                leito: nextLeito || '',
+                snapshotData: {
+                    before: {
+                        leito: existingLeito,
+                        nome: existingNome,
+                        status: existing.status,
+                        staticData: oldStatic
+                    },
+                    after: {
+                        leito: nextLeito,
+                        nome: nextNome,
+                        status: nextStatus,
+                        staticData: nextStatic
+                    },
+                    changedFields: diff
+                },
+                req
+            });
         });
 
         res.json({ ok: true, changedFields: diff });

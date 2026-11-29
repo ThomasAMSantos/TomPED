@@ -1,7 +1,6 @@
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const { query } = require('./db');
+const { getAppSecret, decryptText } = require('./cryptoStore');
 
 const VALID_UFS = new Set([
     'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG',
@@ -11,41 +10,19 @@ const VALID_UFS = new Set([
 const COOKIE_NAME = 'tomped_session';
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
-let cachedSecret = null;
-
-function getSecret() {
-    if (process.env.APP_SECRET && process.env.APP_SECRET.trim().length >= 16) {
-        return process.env.APP_SECRET.trim();
-    }
-    if (cachedSecret) return cachedSecret;
-
-    const secretPath = path.join(process.cwd(), 'data', '.dev-secret');
-    try {
-        if (fs.existsSync(secretPath)) {
-            const stored = fs.readFileSync(secretPath, 'utf8').trim();
-            if (stored.length >= 32) {
-                cachedSecret = stored;
-                return cachedSecret;
-            }
-        }
-        fs.mkdirSync(path.dirname(secretPath), { recursive: true });
-        cachedSecret = crypto.randomBytes(32).toString('hex');
-        fs.writeFileSync(secretPath, cachedSecret, 'utf8');
-        return cachedSecret;
-    } catch {
-        cachedSecret = crypto.randomBytes(32).toString('hex');
-        return cachedSecret;
-    }
-}
-
 function hashPassword(password) {
     const salt = crypto.randomBytes(16).toString('hex');
     const derived = crypto.scryptSync(password, salt, 64).toString('hex');
     return `${salt}:${derived}`;
 }
 
+const DUMMY_PASSWORD_HASH = hashPassword('tomped-timing-defense-constant');
+
 function verifyPassword(password, storedHash) {
-    if (!storedHash || !storedHash.includes(':')) return false;
+    if (!storedHash || !storedHash.includes(':')) {
+        crypto.scryptSync(String(password || ''), 'dummy-salt', 64);
+        return false;
+    }
     const [salt, keyHex] = storedHash.split(':');
     const keyBuf = Buffer.from(keyHex, 'hex');
     const derivedBuf = crypto.scryptSync(password, salt, 64);
@@ -70,7 +47,7 @@ function signToken(payload, ttlSeconds = TOKEN_TTL_SECONDS) {
         exp: now + ttlSeconds
     }));
     const signature = crypto
-        .createHmac('sha256', getSecret())
+        .createHmac('sha256', getAppSecret())
         .update(`${header}.${body}`)
         .digest('base64url');
     return `${header}.${body}.${signature}`;
@@ -82,7 +59,7 @@ function verifyToken(token) {
     if (parts.length !== 3) return null;
     const [header, body, sig] = parts;
     const expected = crypto
-        .createHmac('sha256', getSecret())
+        .createHmac('sha256', getAppSecret())
         .update(`${header}.${body}`)
         .digest('base64url');
     const sigBuf = Buffer.from(sig);
@@ -120,19 +97,32 @@ function parseCookies(cookieHeader) {
     return cookies;
 }
 
-function setSessionCookie(res, token) {
-    const isProd = process.env.NODE_ENV === 'production';
+function isHttpsRequest(req) {
+    return (
+        process.env.NODE_ENV === 'production' ||
+        Boolean(process.env.VERCEL) ||
+        Boolean(req?.secure) ||
+        String(req?.headers?.['x-forwarded-proto'] || '').includes('https')
+    );
+}
+
+function setSessionCookie(res, token, req = null) {
     res.cookie(COOKIE_NAME, token, {
         httpOnly: true,
         sameSite: 'lax',
-        secure: isProd,
+        secure: isHttpsRequest(req),
         path: '/',
         maxAge: TOKEN_TTL_SECONDS * 1000
     });
 }
 
-function clearSessionCookie(res) {
-    res.clearCookie(COOKIE_NAME, { path: '/' });
+function clearSessionCookie(res, req = null) {
+    res.clearCookie(COOKIE_NAME, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isHttpsRequest(req),
+        path: '/'
+    });
 }
 
 function extractToken(req) {
@@ -148,19 +138,20 @@ function sanitizeUser(row) {
     if (!row) return null;
     return {
         id: row.id,
-        name: row.name,
-        email: row.email,
-        phone: row.phone || '',
+        name: decryptText(row.name),
+        email: decryptText(row.email),
+        phone: decryptText(row.phone || ''),
         roleType: row.role_type,
-        crm: row.crm || '',
+        crm: decryptText(row.crm) || '',
         crmUf: row.crm_uf || '',
-        rqe: row.rqe || '',
-        matricula: row.matricula || '',
-        institution: row.institution || '',
-        coren: row.coren || '',
+        rqe: decryptText(row.rqe) || '',
+        matricula: decryptText(row.matricula) || '',
+        institution: decryptText(row.institution) || '',
+        coren: decryptText(row.coren) || '',
         corenUf: row.coren_uf || '',
         planTier: row.plan_tier || 'free',
         subscriptionStatus: row.subscription_status || 'active',
+        tokenVersion: Number(row.token_version || 1),
         lgpdAcceptedAt: row.lgpd_accepted_at,
         createdAt: row.created_at
     };
@@ -269,7 +260,11 @@ async function loadCurrentUser(req) {
 
     const { rows } = await query('SELECT * FROM users WHERE id = $1 LIMIT 1', [decoded.sub]);
     if (rows.length === 0) return null;
-    return sanitizeUser(rows[0]);
+    const row = rows[0];
+    if (decoded.tv !== undefined && Number(row.token_version || 1) !== Number(decoded.tv)) {
+        return null;
+    }
+    return sanitizeUser(row);
 }
 
 async function requireAuth(req, res, next) {
@@ -287,6 +282,7 @@ async function requireAuth(req, res, next) {
 
 module.exports = {
     VALID_UFS,
+    DUMMY_PASSWORD_HASH,
     hashPassword,
     verifyPassword,
     signToken,

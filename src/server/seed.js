@@ -10,12 +10,14 @@ const {
     getShiftDateInTimezone
 } = require('./clinical');
 const { sanitizeStaticData } = require('./routes/patientRoutes');
+const { blindHash, encryptText, encryptJson } = require('./cryptoStore');
 
 async function seed() {
     await initDb();
 
     const docEmail = 'dra.ana@tomped.local';
-    const existing = await query('SELECT id FROM users WHERE email = $1 LIMIT 1', [docEmail]);
+    const docEmailHash = blindHash(docEmail);
+    const existing = await query('SELECT id FROM users WHERE email_hash = $1 OR email = $2 LIMIT 1', [docEmailHash, docEmail]);
     if (existing.rows.length > 0) {
         console.log('ℹ️  Dados de demonstração já existem no banco.');
         await closeDb();
@@ -30,15 +32,34 @@ async function seed() {
 
     await withTransaction(async (tx) => {
         await tx.query(
-            `INSERT INTO users (id, name, email, phone, password_hash, role_type, crm, crm_uf, rqe, plan_tier, lgpd_accepted_at)
-             VALUES ($1, $2, $3, $4, $5, 'doctor', '18492', 'CE', '9042 - Neonatologia', 'pro', NOW())`,
-            [docId, 'Dra. Ana Beatriz Lima', docEmail, '(85) 99999-1001', hashPassword('123456')]
+            `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, crm, crm_uf, rqe, plan_tier, token_version, lgpd_accepted_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'doctor', $7, 'CE', $8, 'pro', 1, NOW())`,
+            [
+                docId,
+                encryptText('Dra. Ana Beatriz Lima'),
+                encryptText(docEmail),
+                docEmailHash,
+                encryptText('(85) 99999-1001'),
+                hashPassword('123456'),
+                encryptText('18492'),
+                encryptText('9042 - Neonatologia')
+            ]
         );
 
+        const stuEmail = 'lucas.interno@tomped.local';
         await tx.query(
-            `INSERT INTO users (id, name, email, phone, password_hash, role_type, matricula, institution, plan_tier, lgpd_accepted_at)
-             VALUES ($1, $2, $3, $4, $5, 'student', '202401882', 'UFC - Medicina', 'free', NOW())`,
-            [stuId, 'Lucas Ferreira (Interno)', 'lucas.interno@tomped.local', '(85) 99999-1002', hashPassword('123456')]
+            `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, matricula, institution, plan_tier, token_version, lgpd_accepted_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'student', $7, $8, 'free', 1, NOW())`,
+            [
+                stuId,
+                encryptText('Lucas Ferreira (Interno)'),
+                encryptText(stuEmail),
+                blindHash(stuEmail),
+                encryptText('(85) 99999-1002'),
+                hashPassword('123456'),
+                encryptText('202401882'),
+                encryptText('UFC - Medicina')
+            ]
         );
 
         await tx.query(
@@ -81,8 +102,8 @@ async function seed() {
 
         await tx.query(
             `INSERT INTO patients (id, group_id, leito, nome, status, static_data, created_by)
-             VALUES ($1, $2, '1.1', 'RN de Camila Souza', 'internado', $3::jsonb, $4)`,
-            [patient1Id, groupId, JSON.stringify(static1), docId]
+             VALUES ($1, $2, $3, $4, 'internado', $5::jsonb, $6)`,
+            [patient1Id, groupId, encryptText('1.1'), encryptText('RN de Camila Souza'), encryptJson(static1), docId]
         );
 
         const docActor = buildActorSnapshot({
@@ -141,11 +162,12 @@ async function seed() {
                 author_name, author_role_type, author_crm, author_crm_uf, author_rqe,
                 shift_date, hv_label, peso_atual_g, peso_nascer_g, variacao_pn_pct,
                 clinical_data, generated_text, review_status, created_at, updated_at
-             ) VALUES ($1, $2, $3, $4, $5, 'doctor', '18492', 'CE', '9042 - Neonatologia', $6, $7, 3480, 3620, $8, $9::jsonb, $10, 'published', $11, $11)`,
+             ) VALUES ($1, $2, $3, $4, $5, 'doctor', $6, 'CE', $7, $8, $9, 3480, 3620, $10, $11::jsonb, $12, 'published', $13, $13)`,
             [
-                evo1Id, patient1Id, groupId, docId, docActor.name,
-                yShift, hvY.label, wmY.variacaoPnPct,
-                JSON.stringify(clinY), genY, yesterday.toISOString()
+                evo1Id, patient1Id, groupId, docId,
+                encryptText(docActor.name), encryptText('18492'), encryptText('9042 - Neonatologia'),
+                yShift, encryptText(hvY.label), wmY.variacaoPnPct,
+                encryptJson(clinY), encryptText(genY), yesterday.toISOString()
             ]
         );
 
@@ -158,8 +180,8 @@ async function seed() {
                 patient1Id,
                 groupId,
                 docId,
-                JSON.stringify(docActor),
-                JSON.stringify({ peso_atual_g: { label: 'Peso (g)', before: '(novo)', after: '3480g' } }),
+                encryptJson(docActor),
+                encryptJson({ peso_atual_g: { label: 'Peso (g)', before: '(novo)', after: '3480g' } }),
                 yesterday.toISOString()
             ]
         );
@@ -186,8 +208,8 @@ async function seed() {
         });
         await tx.query(
             `INSERT INTO patients (id, group_id, leito, nome, status, static_data, created_by)
-             VALUES ($1, $2, '1.2', 'RN de Juliana Alves', 'internado', $3::jsonb, $4)`,
-            [patient2Id, groupId, JSON.stringify(static2), docId]
+             VALUES ($1, $2, $3, $4, 'internado', $5::jsonb, $6)`,
+            [patient2Id, groupId, encryptText('1.2'), encryptText('RN de Juliana Alves'), encryptJson(static2), docId]
         );
     });
 

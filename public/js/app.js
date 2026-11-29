@@ -68,7 +68,7 @@ function collectSerologyFields(prefix, domPrefix) {
 
 const state = {
     user: null,
-    dbMode: 'pglite_local',
+    dbMode: 'neon_postgres',
     plans: [],
     groups: [],
     activeGroupId: null,
@@ -306,7 +306,21 @@ function checkLegacyLocalStorage() {
     }
 }
 
+function purgeClinicalLocalDrafts() {
+    try {
+        for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('tomped_draft_')) {
+                localStorage.removeItem(k);
+            }
+        }
+    } catch {
+        // ignore storage access issues
+    }
+}
+
 async function bootstrapWorkspace() {
+    purgeClinicalLocalDrafts();
     const boot = window.__TOMPED_BOOT || {};
     delete window.__TOMPED_BOOT;
 
@@ -900,39 +914,16 @@ function renderPatientHeader() {
     $('auditCountBadge').textContent = state.activePatientData.auditLogs.length;
 }
 
-function getDraftStorageKey(patientId) {
-    return state.user ? `tomped_draft_${state.user.id}_${patientId}` : null;
-}
-
 function saveLocalDraft() {
-    if (!state.activePatientData || $('evoEditId').value) return;
-    const key = getDraftStorageKey(state.activePatientData.patient.id);
-    if (!key) return;
-    const payload = collectEvolutionFormPayload();
-    localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), payload }));
+    // Dados clínicos não são persistidos localmente no navegador; todo salvamento ocorre apenas no Neon PostgreSQL.
 }
 
 function clearLocalDraft() {
-    if (!state.activePatientData) return;
-    const key = getDraftStorageKey(state.activePatientData.patient.id);
-    if (key) localStorage.removeItem(key);
+    purgeClinicalLocalDrafts();
 }
 
 function restoreLocalDraftIfAny() {
-    if (!state.activePatientData || $('evoEditId').value) return;
-    const key = getDraftStorageKey(state.activePatientData.patient.id);
-    if (!key) return;
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    try {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.payload) {
-            applyPayloadToEvolutionForm(parsed.payload);
-            showToast('📝 Rascunho não salvo restaurado automaticamente.');
-        }
-    } catch {
-        // ignore invalid draft
-    }
+    purgeClinicalLocalDrafts();
 }
 
 function resetEvolutionFormToNew() {
@@ -2171,9 +2162,21 @@ async function openPlansModal() {
     const data = await apiRequest('/api/billing/plans');
     state.plans = data.plans;
     const currentId = data.currentPlan.id;
+    const banner = $('plansSandboxBanner');
+    if (banner) {
+        banner.innerHTML = data.sandboxMode
+            ? '<strong>Modo Sandbox Ativo:</strong> Em ambiente de testes você pode alternar entre os planos para validar permissões e limites.'
+            : '<strong>Planos e Segurança:</strong> Alterações para planos pagos exigem confirmação em gateway de pagamento (bloqueado contra upgrades não autorizados).';
+    }
 
     $('plansGrid').innerHTML = data.plans.map((p) => {
         const isCurrent = p.id === currentId;
+        const blockedPaid = !data.sandboxMode && !isCurrent && p.id !== 'free';
+        const btnLabel = isCurrent
+            ? 'Ativo'
+            : (blockedPaid
+                ? 'Pagamento em ativação'
+                : (data.sandboxMode ? 'Testar este Plano (Sandbox)' : 'Voltar para Gratuito'));
         return `
             <div class="plan-card ${isCurrent ? 'current' : ''}">
                 <div>
@@ -2182,8 +2185,8 @@ async function openPlansModal() {
                     <div style="font-size:1.35rem;font-weight:800;margin-bottom:10px;">${escapeHtml(p.priceLabel)}</div>
                     <ul>${p.features.map((f) => `<li>${escapeHtml(f)}</li>`).join('')}</ul>
                 </div>
-                <button type="button" class="${isCurrent ? 'btn-outline' : 'btn-primary'} btn-sm" data-choose-plan="${escapeHtml(p.id)}" ${isCurrent ? 'disabled' : ''}>
-                    ${isCurrent ? 'Ativo' : 'Testar este Plano (Sandbox)'}
+                <button type="button" class="${isCurrent ? 'btn-outline' : 'btn-primary'} btn-sm" data-choose-plan="${escapeHtml(p.id)}" ${isCurrent || blockedPaid ? 'disabled' : ''}>
+                    ${btnLabel}
                 </button>
             </div>
         `;
@@ -2191,6 +2194,7 @@ async function openPlansModal() {
 
     $('plansGrid').querySelectorAll('[data-choose-plan]').forEach((btn) => {
         btn.addEventListener('click', async () => {
+            if (btn.disabled) return;
             const res = await apiRequest('/api/billing/checkout', {
                 method: 'POST',
                 body: { planTier: btn.dataset.choosePlan }
@@ -2221,7 +2225,7 @@ function openProfilePage() {
     const planNames = { free: 'Gratuito', pro: 'Médico Pro', ward: 'Centro Neo' };
 
     $('profRoleBadge').textContent = roleTitles[u.roleType] || u.roleType;
-    $('profDbBadge').textContent = state.dbMode === 'neon_postgres' ? '🟢 Neon PostgreSQL' : '🟢 PostgreSQL Local';
+    $('profDbBadge').textContent = state.dbMode === 'neon_postgres' ? '🟢 Neon PostgreSQL' : '🧪 Memória (Testes)';
     $('profPlanName').textContent = planNames[u.planTier] || 'Gratuito';
 
     $('profName').value = u.name || '';
@@ -2402,7 +2406,7 @@ function bindEvents() {
         window.open(`/api/groups/${encodeURIComponent(state.activeGroupId)}/audit-export?format=csv`, '_blank');
     });
     $('btnExportAuditJson').addEventListener('click', () => {
-        window.open(`/api/groups/${encodeURIComponent(state.activeGroupId)}/audit-export?format=json`, '_blank');
+        window.open(`/api/groups/${encodeURIComponent(state.activeGroupId)}/audit-export?format=json&download=1`, '_blank');
     });
 
     $('btnImportLegacy').addEventListener('click', async () => {
@@ -2412,6 +2416,7 @@ function bindEvents() {
                 method: 'POST',
                 body: { items }
             });
+            localStorage.removeItem('plantaoPediatria');
             $('legacyImportBanner').classList.add('hidden');
             sessionStorage.setItem('tomped_legacy_dismissed', '1');
             showToast(`✅ ${res.importedCount} paciente(s) importado(s)!`);
@@ -2878,6 +2883,10 @@ function bindEvents() {
         } catch (err) {
             showToast(`❌ ${err.message}`);
         }
+    });
+
+    $('btnDownloadMyBackup')?.addEventListener('click', () => {
+        window.open('/api/backup/my-history?download=1', '_blank');
     });
 }
 
