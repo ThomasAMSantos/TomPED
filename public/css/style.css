@@ -739,6 +739,32 @@ button:disabled {
 .banner-info { background: var(--info-bg); border-color: rgba(37, 99, 235, 0.3); }
 .banner-warning { background: var(--warning-bg); border-color: rgba(245, 158, 11, 0.35); }
 .banner-success { background: var(--success-bg); border-color: rgba(16, 185, 129, 0.35); }
+.banner-danger { background: var(--danger-bg); border-color: rgba(239, 68, 68, 0.35); }
+
+.auth-code-input {
+    text-align: center;
+    font-size: 1.5rem !important;
+    font-weight: 800;
+    letter-spacing: 0.35em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
+
+.auth-inline-link {
+    background: transparent;
+    border: none;
+    color: var(--primary);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 4px 0;
+    text-align: center;
+    cursor: pointer;
+    width: 100%;
+}
+
+.auth-inline-link:hover {
+    text-decoration: underline;
+    background: transparent;
+}
 
 .alerta-box {
     background: var(--danger-bg);

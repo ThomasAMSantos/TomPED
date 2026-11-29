@@ -9,9 +9,12 @@ process.env.APP_SECRET = 'test-secret-key-very-long-and-deterministic-12345';
 
 const { createApp } = require('../src/server/app');
 const { initDb, query, closeDb } = require('../src/server/db');
+const { setEmailTransportForTests } = require('../src/server/mailer');
+const { blindHash } = require('../src/server/cryptoStore');
 
 let server;
 let baseUrl;
+const capturedEmails = [];
 
 async function reqJson(path, { method = 'GET', body, cookie, headers: extraHeaders = {} } = {}) {
     const headers = { 'Content-Type': 'application/json', ...extraHeaders };
@@ -30,7 +33,44 @@ async function reqJson(path, { method = 'GET', body, cookie, headers: extraHeade
     };
 }
 
+function getLatestEmailFor(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    for (let i = capturedEmails.length - 1; i >= 0; i -= 1) {
+        if (capturedEmails[i].toEmail === normalized) {
+            return capturedEmails[i];
+        }
+    }
+    return null;
+}
+
+async function registerAndActivate(body, { via = 'link' } = {}) {
+    const reg = await reqJson('/api/auth/register', { method: 'POST', body });
+    assert.equal(reg.status, 201, `Esperava 201 no registro de ${body.email}, recebeu ${reg.status}: ${JSON.stringify(reg.data)}`);
+    assert.equal(reg.data.requiresEmailVerification, true);
+    assert.ok(!reg.cookie || reg.cookie === 'tomped_session=', 'Registro pré-ativação NÃO deve emitir cookie de sessão válido');
+
+    const mail = getLatestEmailFor(body.email);
+    assert.ok(mail, `E-mail de ativação deve ter sido enviado para ${body.email}`);
+
+    const verifyPayload = via === 'code'
+        ? { email: body.email, code: mail.code }
+        : { token: new URL(mail.activationUrl).searchParams.get('token') };
+    const verified = await reqJson('/api/auth/verify-email', { method: 'POST', body: verifyPayload });
+    assert.equal(verified.status, 200, `Falha ao ativar ${body.email}: ${JSON.stringify(verified.data)}`);
+
+    const logged = await reqJson('/api/auth/login', {
+        method: 'POST',
+        body: { email: body.email, password: body.password }
+    });
+    assert.equal(logged.status, 200, `Falha no login pós-ativação de ${body.email}: ${JSON.stringify(logged.data)}`);
+    return logged;
+}
+
 test.before(async () => {
+    setEmailTransportForTests(async (mail) => {
+        capturedEmails.push(mail);
+        return { provider: 'test', messageId: `test-${capturedEmails.length}` };
+    });
     await initDb();
     const app = createApp();
     server = http.createServer(app);
@@ -40,6 +80,7 @@ test.before(async () => {
 });
 
 test.after(async () => {
+    setEmailTransportForTests(null);
     if (server) {
         await new Promise((resolve) => server.close(resolve));
     }
@@ -77,42 +118,34 @@ test('Fluxo completo: CRM/RQE, Matrícula, Convite, Peso de Ontem, Edição Mesm
     });
     assert.equal(noPhoneDoc.status, 400);
 
-    // 2. Cadastro de Médico com CRM + RQE + E-mail + Telefone
-    const docReg = await reqJson('/api/auth/register', {
-        method: 'POST',
-        body: {
-            roleType: 'doctor',
-            name: 'Dra. Beatriz Neo',
-            email: 'beatriz@test.local',
-            phone: '(85) 99999-1111',
-            password: 'password123',
-            crm: '55443',
-            crmUf: 'CE',
-            rqe: '7711',
-            lgpdAccepted: true
-        }
-    });
-    assert.equal(docReg.status, 201);
+    // 2. Cadastro de Médico com CRM + RQE + E-mail + Telefone + Ativação por link
+    const docReg = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dra. Beatriz Neo',
+        email: 'beatriz@test.local',
+        phone: '(85) 99999-1111',
+        password: 'password123',
+        crm: '55443',
+        crmUf: 'CE',
+        rqe: '7711',
+        lgpdAccepted: true
+    }, { via: 'link' });
     assert.equal(docReg.data.user.crm, '55443');
     assert.equal(docReg.data.user.rqe, '7711');
     assert.equal(docReg.data.user.phone, '(85) 99999-1111');
     const docCookie = docReg.cookie;
 
-    // 3. Cadastro de Estudante com Matrícula + Telefone
-    const stuReg = await reqJson('/api/auth/register', {
-        method: 'POST',
-        body: {
-            roleType: 'student',
-            name: 'Pedro Acadêmico',
-            email: 'pedro@test.local',
-            phone: '(85) 99999-2222',
-            password: 'password123',
-            matricula: '202500991',
-            institution: 'UFC',
-            lgpdAccepted: true
-        }
-    });
-    assert.equal(stuReg.status, 201);
+    // 3. Cadastro de Estudante com Matrícula + Telefone + Ativação por código 6 dígitos
+    const stuReg = await registerAndActivate({
+        roleType: 'student',
+        name: 'Pedro Acadêmico',
+        email: 'pedro@test.local',
+        phone: '(85) 99999-2222',
+        password: 'password123',
+        matricula: '202500991',
+        institution: 'UFC',
+        lgpdAccepted: true
+    }, { via: 'code' });
     assert.equal(stuReg.data.user.matricula, '202500991');
     const stuCookie = stuReg.cookie;
 
@@ -721,20 +754,16 @@ test('Automações clínicas (HIV, Hep B, Hipoglicemia, Sepse, Coraçãozinho, D
 });
 
 test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', async () => {
-    const docReg = await reqJson('/api/auth/register', {
-        method: 'POST',
-        body: {
-            roleType: 'doctor',
-            name: 'Dr. Marcos Planos',
-            email: 'marcos.planos@test.local',
-            phone: '(85) 99811-0000',
-            password: 'password123',
-            crm: '77889',
-            crmUf: 'CE',
-            lgpdAccepted: true
-        }
+    const docReg = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dr. Marcos Planos',
+        email: 'marcos.planos@test.local',
+        phone: '(85) 99811-0000',
+        password: 'password123',
+        crm: '77889',
+        crmUf: 'CE',
+        lgpdAccepted: true
     });
-    assert.equal(docReg.status, 201);
     const docCookie = docReg.cookie;
 
     // 1. Verificar tabela de limites em /api/billing/plans
@@ -787,20 +816,16 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
 
     const memberCookies = [];
     for (let i = 1; i <= 5; i += 1) {
-        const stu = await reqJson('/api/auth/register', {
-            method: 'POST',
-            body: {
-                roleType: 'student',
-                name: `Aluno Plano ${i}`,
-                email: `aluno.plano.${i}@test.local`,
-                phone: `(85) 99100-000${i}`,
-                password: 'password123',
-                matricula: `2026000${i}`,
-                institution: 'UFC',
-                lgpdAccepted: true
-            }
+        const stu = await registerAndActivate({
+            roleType: 'student',
+            name: `Aluno Plano ${i}`,
+            email: `aluno.plano.${i}@test.local`,
+            phone: `(85) 99100-000${i}`,
+            password: 'password123',
+            matricula: `2026000${i}`,
+            institution: 'UFC',
+            lgpdAccepted: true
         });
-        assert.equal(stu.status, 201);
         memberCookies.push(stu.cookie);
     }
 
@@ -1185,21 +1210,17 @@ test('Bloqueia armazenamento local em disco quando DATABASE_URL do Neon está au
 });
 
 test('Backup completo imutável no banco: inscrição, perfil, grupos, leitos, pacientes e evoluções', async () => {
-    const reg = await reqJson('/api/auth/register', {
-        method: 'POST',
-        body: {
-            roleType: 'doctor',
-            name: 'Dra. Helena Backup',
-            email: 'helena.backup@test.local',
-            phone: '(85) 99777-8888',
-            password: 'password123',
-            crm: '44556',
-            crmUf: 'CE',
-            rqe: '1122',
-            lgpdAccepted: true
-        }
+    const reg = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dra. Helena Backup',
+        email: 'helena.backup@test.local',
+        phone: '(85) 99777-8888',
+        password: 'password123',
+        crm: '44556',
+        crmUf: 'CE',
+        rqe: '1122',
+        lgpdAccepted: true
     });
-    assert.equal(reg.status, 201);
     const cookie = reg.cookie;
     const userId = reg.data.user.id;
 
@@ -1306,22 +1327,18 @@ test('Backup completo imutável no banco: inscrição, perfil, grupos, leitos, p
 });
 
 test('Segurança e Criptografia: AES-256-GCM no banco, rotação token_version, CSRF, billing fail-closed e CSV seguro', async () => {
-    // 1. Cadastrar usuário e criar grupo + paciente + evolução com texto sensível
-    const reg = await reqJson('/api/auth/register', {
-        method: 'POST',
-        body: {
-            roleType: 'doctor',
-            name: 'Dr. Security Guard',
-            email: 'secguard@test.local',
-            phone: '(11) 98888-7777',
-            password: 'password123',
-            crm: '99123',
-            crmUf: 'SP',
-            rqe: '4455',
-            lgpdAccepted: true
-        }
+    // 1. Cadastrar e ativar usuário e criar grupo + paciente + evolução com texto sensível
+    const reg = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dr. Security Guard',
+        email: 'secguard@test.local',
+        phone: '(11) 98888-7777',
+        password: 'password123',
+        crm: '99123',
+        crmUf: 'SP',
+        rqe: '4455',
+        lgpdAccepted: true
     });
-    assert.equal(reg.status, 201);
     const oldCookie = reg.cookie;
     const userId = reg.data.user.id;
 
@@ -1493,5 +1510,234 @@ test('Segurança e Criptografia: AES-256-GCM no banco, rotação token_version, 
         else process.env.NODE_ENV = prevNodeEnv;
         if (prevSandbox === undefined) delete process.env.ALLOW_BILLING_SANDBOX;
         else process.env.ALLOW_BILLING_SANDBOX = prevSandbox;
+    }
+});
+
+test('Ativação por e-mail obrigatória: link, código 6 dígitos, bloqueio pré-ativação, expiração 1h, trava 5 tentativas, cooldown e fail-closed', async () => {
+    const email1 = 'ativacao.codigo@test.local';
+    const reg1 = await reqJson('/api/auth/register', {
+        method: 'POST',
+        body: {
+            roleType: 'doctor',
+            name: 'Dra. Julia Ativacao',
+            email: email1,
+            phone: '(11) 99999-5544',
+            password: 'password123',
+            crm: '88234',
+            crmUf: 'SP',
+            lgpdAccepted: true
+        }
+    });
+    assert.equal(reg1.status, 201);
+    assert.equal(reg1.data.requiresEmailVerification, true);
+    assert.equal(reg1.data.expiresInMinutes, 60);
+    assert.ok(!reg1.cookie || reg1.cookie === 'tomped_session=');
+
+    // Conferir no banco que tokens foram gravados SOMENTE como hash e conta ainda não está verificada
+    const email1Hash = blindHash(email1);
+    const mail1 = getLatestEmailFor(email1);
+    assert.ok(mail1 && /^\d{6}$/.test(mail1.code));
+    assert.ok(mail1.activationUrl.includes('/ativar?token='));
+    const token1 = new URL(mail1.activationUrl).searchParams.get('token');
+
+    const dbRowRes = await query(
+        'SELECT id, email_verified_at, verification_token_hash, verification_code_hash, verification_attempts FROM users WHERE email_hash = $1',
+        [email1Hash]
+    );
+    assert.equal(dbRowRes.rows.length, 1);
+    const dbRow = dbRowRes.rows[0];
+    assert.equal(dbRow.email_verified_at, null);
+    assert.ok(dbRow.verification_token_hash && dbRow.verification_token_hash !== token1);
+    assert.ok(dbRow.verification_code_hash && dbRow.verification_code_hash !== mail1.code);
+
+    // Login antes de ativar deve ser bloqueado (403 EMAIL_NOT_VERIFIED) sem cookie
+    const preLogin = await reqJson('/api/auth/login', {
+        method: 'POST',
+        body: { email: email1, password: 'password123' }
+    });
+    assert.equal(preLogin.status, 403);
+    assert.equal(preLogin.data.code, 'EMAIL_NOT_VERIFIED');
+    assert.equal(preLogin.cookie, undefined);
+
+    // Senha errada continua retornando 401 genérico (sem enumerar se conta está pendente)
+    const wrongPwLogin = await reqJson('/api/auth/login', {
+        method: 'POST',
+        body: { email: email1, password: 'wrongpassword' }
+    });
+    assert.equal(wrongPwLogin.status, 401);
+
+    // Novo registro no mesmo e-mail pendente informa 409 EMAIL_VERIFICATION_REQUIRED
+    const dupPending = await reqJson('/api/auth/register', {
+        method: 'POST',
+        body: {
+            roleType: 'doctor',
+            name: 'Dra. Julia Ativacao',
+            email: email1,
+            phone: '(11) 99999-5544',
+            password: 'password123',
+            crm: '88234',
+            crmUf: 'SP',
+            lgpdAccepted: true
+        }
+    });
+    assert.equal(dupPending.status, 409);
+    assert.equal(dupPending.data.code, 'EMAIL_VERIFICATION_REQUIRED');
+
+    // 5 tentativas erradas de código bloqueiam/invalidam o desafio atual (429 VERIFICATION_LOCKED)
+    const badCode = mail1.code === '000000' ? '111111' : '000000';
+    for (let i = 1; i <= 4; i += 1) {
+        const failTry = await reqJson('/api/auth/verify-email', {
+            method: 'POST',
+            body: { email: email1, code: badCode }
+        });
+        assert.equal(failTry.status, 400);
+    }
+    const fifthTry = await reqJson('/api/auth/verify-email', {
+        method: 'POST',
+        body: { email: email1, code: badCode }
+    });
+    assert.equal(fifthTry.status, 429);
+    assert.equal(fifthTry.data.code, 'VERIFICATION_LOCKED');
+
+    // Código antigo mesmo se correto agora está invalidado
+    const lockedOldCode = await reqJson('/api/auth/verify-email', {
+        method: 'POST',
+        body: { email: email1, code: mail1.code }
+    });
+    assert.notEqual(lockedOldCode.status, 200);
+
+    // Cooldown imediato no reenvio (pois acabou de registrar há menos de 60s)
+    const tooSoonResend = await reqJson('/api/auth/resend-verification', {
+        method: 'POST',
+        body: { email: email1 }
+    });
+    assert.equal(tooSoonResend.status, 429);
+
+    // Resend para e-mail inexistente deve responder 200 genérico (anti-enumeração)
+    const anonResend = await reqJson('/api/auth/resend-verification', {
+        method: 'POST',
+        body: { email: 'naoexiste.qualquer@test.local' }
+    });
+    assert.equal(anonResend.status, 200);
+
+    // Simular passagem de 2 minutos para liberar cooldown e testar reenvio válido
+    await query(
+        "UPDATE users SET verification_sent_at = NOW() - INTERVAL '2 minutes' WHERE id = $1",
+        [dbRow.id]
+    );
+    const okResend = await reqJson('/api/auth/resend-verification', {
+        method: 'POST',
+        body: { email: email1 }
+    });
+    assert.equal(okResend.status, 200);
+    const mail1Fresh = getLatestEmailFor(email1);
+    assert.notEqual(mail1Fresh.activationUrl, mail1.activationUrl);
+
+    // Simular expiração de > 1 hora e garantir rejeição VERIFICATION_EXPIRED
+    await query(
+        "UPDATE users SET verification_expires_at = NOW() - INTERVAL '65 minutes' WHERE id = $1",
+        [dbRow.id]
+    );
+    const expiredCodeRes = await reqJson('/api/auth/verify-email', {
+        method: 'POST',
+        body: { email: email1, code: mail1Fresh.code }
+    });
+    assert.equal(expiredCodeRes.status, 400);
+    assert.equal(expiredCodeRes.data.code, 'VERIFICATION_EXPIRED');
+
+    // Restaurar validade e ativar com sucesso pelo código de 6 dígitos
+    await query(
+        "UPDATE users SET verification_expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1",
+        [dbRow.id]
+    );
+    const verifiedCode = await reqJson('/api/auth/verify-email', {
+        method: 'POST',
+        body: { email: email1, code: mail1Fresh.code }
+    });
+    assert.equal(verifiedCode.status, 200);
+    assert.equal(verifiedCode.data.ok, true);
+
+    // Agora o login funciona normalmente
+    const postLogin = await reqJson('/api/auth/login', {
+        method: 'POST',
+        body: { email: email1, password: 'password123' }
+    });
+    assert.equal(postLogin.status, 200);
+    assert.ok(postLogin.cookie);
+
+    // Segundo usuário: ativação direta via link (/ativar?token=...) e proteção contra reuso
+    const email2 = 'ativacao.link@test.local';
+    const reg2 = await reqJson('/api/auth/register', {
+        method: 'POST',
+        body: {
+            roleType: 'nurse',
+            name: 'Enf. Carla Link',
+            email: email2,
+            phone: '(21) 98888-2211',
+            password: 'password123',
+            coren: '654321',
+            corenUf: 'RJ',
+            lgpdAccepted: true
+        }
+    });
+    assert.equal(reg2.status, 201);
+    const mail2 = getLatestEmailFor(email2);
+    const token2 = new URL(mail2.activationUrl).searchParams.get('token');
+
+    const linkOk = await reqJson('/api/auth/verify-email', {
+        method: 'POST',
+        body: { token: token2 }
+    });
+    assert.equal(linkOk.status, 200);
+    assert.equal(linkOk.data.activatedEmail, email2);
+
+    // Reuso do mesmo link falha (token apagado no banco)
+    const linkReplay = await reqJson('/api/auth/verify-email', {
+        method: 'POST',
+        body: { token: token2 }
+    });
+    assert.equal(linkReplay.status, 400);
+
+    // Auditoria EMAIL_VERIFIED registrada em activity_backups
+    const verifyAudit = await query(
+        "SELECT action FROM activity_backups WHERE actor_user_id = $1 AND action = 'EMAIL_VERIFIED'",
+        [dbRow.id]
+    );
+    assert.equal(verifyAudit.rows.length, 1);
+
+    // Em produção sem BREVO_API_KEY, cadastro deve falhar fechado (503) e fazer rollback (sem deixar usuário órfão)
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevBrevo = process.env.BREVO_API_KEY;
+    const prevFrom = process.env.MAIL_FROM_EMAIL;
+    const failEmail = 'sem.brevo.rollback@test.local';
+    try {
+        process.env.NODE_ENV = 'production';
+        delete process.env.BREVO_API_KEY;
+        delete process.env.MAIL_FROM_EMAIL;
+
+        const failReg = await reqJson('/api/auth/register', {
+            method: 'POST',
+            body: {
+                roleType: 'student',
+                name: 'Sem Mailer',
+                email: failEmail,
+                phone: '(11) 97777-6666',
+                password: 'password123',
+                matricula: '20269999',
+                lgpdAccepted: true
+            }
+        });
+        assert.equal(failReg.status, 503);
+        assert.equal(failReg.data.code, 'EMAIL_SERVICE_UNCONFIGURED');
+
+        const orphan = await query('SELECT id FROM users WHERE email_hash = $1', [blindHash(failEmail)]);
+        assert.equal(orphan.rows.length, 0, 'Cadastro deve sofrer rollback se e-mail falhar');
+    } finally {
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prevNodeEnv;
+        if (prevBrevo === undefined) delete process.env.BREVO_API_KEY;
+        else process.env.BREVO_API_KEY = prevBrevo;
+        if (prevFrom === undefined) delete process.env.MAIL_FROM_EMAIL;
+        else process.env.MAIL_FROM_EMAIL = prevFrom;
     }
 });

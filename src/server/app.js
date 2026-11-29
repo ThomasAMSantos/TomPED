@@ -158,10 +158,30 @@ function createApp() {
         });
     });
 
-    const authLimiter = createRateLimiter({
+    const loginLimiter = createRateLimiter({
+        windowMs: 15 * 60 * 1000,
+        max: 35,
+        message: 'Muitas tentativas de login. Aguarde alguns minutos.'
+    });
+    const registerLimiter = createRateLimiter({
+        windowMs: 15 * 60 * 1000,
+        max: 25,
+        message: 'Muitos cadastros em sequência. Aguarde alguns minutos.'
+    });
+    const profileLimiter = createRateLimiter({
+        windowMs: 15 * 60 * 1000,
+        max: 30,
+        message: 'Muitas alterações de perfil em sequência. Aguarde alguns minutos.'
+    });
+    const verifyLimiter = createRateLimiter({
         windowMs: 15 * 60 * 1000,
         max: 45,
-        message: 'Muitas tentativas de autenticação. Aguarde alguns minutos.'
+        message: 'Muitas tentativas de ativação. Aguarde alguns minutos.'
+    });
+    const resendLimiter = createRateLimiter({
+        windowMs: 15 * 60 * 1000,
+        max: 20,
+        message: 'Muitas solicitações de reenvio de e-mail. Aguarde alguns minutos.'
     });
     const inviteLimiter = createRateLimiter({
         windowMs: 15 * 60 * 1000,
@@ -180,9 +200,11 @@ function createApp() {
         message: 'Muitas exportações de backup em sequência. Aguarde alguns minutos.'
     });
 
-    app.use('/api/auth/login', authLimiter);
-    app.use('/api/auth/register', authLimiter);
-    app.use('/api/auth/profile', authLimiter);
+    app.use('/api/auth/login', loginLimiter);
+    app.use('/api/auth/register', registerLimiter);
+    app.use('/api/auth/profile', profileLimiter);
+    app.use('/api/auth/verify-email', verifyLimiter);
+    app.use('/api/auth/resend-verification', resendLimiter);
     app.use('/api/invites', inviteLimiter);
     app.use('/api/backup', exportLimiter);
     app.use(/^\/api\/groups\/[^/]+\/audit-export$/, exportLimiter);
@@ -231,8 +253,12 @@ function createApp() {
 
     app.use(express.static(frontend.publicRoot));
 
-    // SPA routes (ex: /convite/<token>)
+    // SPA routes (ex: /convite/<token>, /ativar)
     app.get(/^\/convite\/[^/]+$/, (req, res) => {
+        res.sendFile(path.join(frontend.publicRoot, 'index.html'));
+    });
+
+    app.get(['/ativar', /^\/ativar\/.*$/], (req, res) => {
         res.sendFile(path.join(frontend.publicRoot, 'index.html'));
     });
 
@@ -243,10 +269,11 @@ function createApp() {
     app.use((err, req, res, next) => {
         console.error('[TomPED API Error]', err);
         const status = err.statusCode || err.status || 500;
+        const exposeDetails = status < 500 || Boolean(err.expose);
         const payload = {
-            error: status >= 500 ? 'Erro interno no servidor.' : (err.message || 'Erro na requisição.')
+            error: exposeDetails ? (err.message || 'Erro na requisição.') : 'Erro interno no servidor.'
         };
-        if (err.code && status < 500) {
+        if (err.code && exposeDetails) {
             payload.code = err.code;
         }
         res.status(status).json(payload);

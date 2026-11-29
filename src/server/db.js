@@ -53,7 +53,7 @@ async function createDriver() {
 
 async function ensureSchema() {
     if (state.schemaReady) return;
-    const check = await query("SELECT to_regclass('public.idx_users_email_hash') AS ready");
+    const check = await query("SELECT to_regclass('public.idx_users_verification_token_hash') AS ready");
     if (check.rows[0]?.ready) {
         const backupCheck = await query("SELECT to_regclass('public.activity_backups') AS ready");
         if (backupCheck.rows[0]?.ready) {

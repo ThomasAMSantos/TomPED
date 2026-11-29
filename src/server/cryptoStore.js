@@ -28,13 +28,40 @@ function deriveKey(purpose) {
     );
 }
 
+function scopedHash(purpose, value) {
+    const str = String(value || '');
+    if (!str) return null;
+    return crypto
+        .createHmac('sha256', deriveKey(purpose))
+        .update(str)
+        .digest('hex');
+}
+
 function blindHash(value) {
     const normalized = String(value || '').trim().toLowerCase();
     if (!normalized) return null;
-    return crypto
-        .createHmac('sha256', deriveKey('blind-index-v1'))
-        .update(normalized)
-        .digest('hex');
+    return scopedHash('blind-index-v1', normalized);
+}
+
+function hashVerificationToken(token) {
+    const raw = String(token || '').trim();
+    if (!raw) return null;
+    return scopedHash('email-verify-token-v1', raw);
+}
+
+function hashVerificationCode(userId, code) {
+    const cleanCode = String(code || '').replace(/\s+/g, '');
+    if (!userId || !cleanCode) return null;
+    return scopedHash('email-verify-code-v1', `${userId}:${cleanCode}`);
+}
+
+function safeEqualHex(a, b) {
+    if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+    if (a.length !== b.length || a.length % 2 !== 0) return false;
+    const bufA = Buffer.from(a, 'hex');
+    const bufB = Buffer.from(b, 'hex');
+    if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function encryptText(value) {
@@ -103,7 +130,11 @@ function decryptJson(val, fallback = {}) {
 
 module.exports = {
     getAppSecret,
+    scopedHash,
     blindHash,
+    hashVerificationToken,
+    hashVerificationCode,
+    safeEqualHex,
     encryptText,
     decryptText,
     encryptJson,

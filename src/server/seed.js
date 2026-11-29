@@ -32,8 +32,8 @@ async function seed() {
 
     await withTransaction(async (tx) => {
         await tx.query(
-            `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, crm, crm_uf, rqe, plan_tier, token_version, lgpd_accepted_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 'doctor', $7, 'CE', $8, 'pro', 1, NOW())`,
+            `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, crm, crm_uf, rqe, plan_tier, token_version, email_verified_at, lgpd_accepted_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'doctor', $7, 'CE', $8, 'pro', 1, NOW(), NOW())`,
             [
                 docId,
                 encryptText('Dra. Ana Beatriz Lima'),
@@ -48,8 +48,8 @@ async function seed() {
 
         const stuEmail = 'lucas.interno@tomped.local';
         await tx.query(
-            `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, matricula, institution, plan_tier, token_version, lgpd_accepted_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 'student', $7, $8, 'free', 1, NOW())`,
+            `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, matricula, institution, plan_tier, token_version, email_verified_at, lgpd_accepted_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'student', $7, $8, 'free', 1, NOW(), NOW())`,
             [
                 stuId,
                 encryptText('Lucas Ferreira (Interno)'),
