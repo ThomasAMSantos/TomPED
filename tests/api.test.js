@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const { execFileSync } = require('node:child_process');
 
@@ -10,6 +11,7 @@ process.env.APP_SECRET = 'test-secret-key-very-long-and-deterministic-12345';
 const { createApp } = require('../src/server/app');
 const { initDb, query, closeDb } = require('../src/server/db');
 const { setEmailTransportForTests } = require('../src/server/mailer');
+const { setMercadoPagoTransportForTests } = require('../src/server/mercadoPago');
 const { blindHash } = require('../src/server/cryptoStore');
 
 let server;
@@ -1739,5 +1741,270 @@ test('Ativação por e-mail obrigatória: link, código 6 dígitos, bloqueio pr�
         else process.env.BREVO_API_KEY = prevBrevo;
         if (prevFrom === undefined) delete process.env.MAIL_FROM_EMAIL;
         else process.env.MAIL_FROM_EMAIL = prevFrom;
+    }
+});
+
+function buildMpSignatureHeader({ dataId, requestId, tsSec, secret }) {
+    const manifest = `id:${String(dataId).toLowerCase()};request-id:${requestId};ts:${tsSec};`;
+    const v1 = crypto.createHmac('sha256', secret).update(manifest).digest('hex');
+    return `ts=${tsSec},v1=${v1}`;
+}
+
+test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, PIX confirm, anti-fraude, idempotência e estorno', async () => {
+    const userA = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dra. Marina MP',
+        email: 'marina.mp@test.local',
+        phone: '(11) 98765-1111',
+        password: 'password123',
+        crm: '77112',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+    const userB = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dr. Outro MP',
+        email: 'outro.mp@test.local',
+        phone: '(11) 98765-2222',
+        password: 'password123',
+        crm: '77113',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+
+    const prevToken = process.env.MERCADO_PAGO_ACCESS_TOKEN;
+    const prevSecret = process.env.MERCADO_PAGO_WEBHOOK_SECRET;
+    const prevSandbox = process.env.ALLOW_BILLING_SANDBOX;
+
+    const paymentsDb = new Map();
+    const prefsCreated = [];
+    let proCheckoutId = null;
+    let wardCheckoutId = null;
+
+    try {
+        process.env.MERCADO_PAGO_ACCESS_TOKEN = 'TEST-mp-access-token-sandbox-001';
+        process.env.MERCADO_PAGO_WEBHOOK_SECRET = 'mp-webhook-hmac-secret-999';
+        delete process.env.ALLOW_BILLING_SANDBOX;
+
+        setMercadoPagoTransportForTests(async ({ method, path, body }) => {
+            if (method === 'POST' && path === '/checkout/preferences') {
+                const prefId = `pref-${prefsCreated.length + 1}`;
+                prefsCreated.push({ prefId, body });
+                return {
+                    id: prefId,
+                    init_point: `https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=${prefId}`,
+                    sandbox_init_point: `https://sandbox.mercadopago.com.br/checkout/v1/redirect?pref_id=${prefId}`
+                };
+            }
+            if (method === 'GET' && path.startsWith('/v1/payments/search')) {
+                const url = new URL(`https://api.mercadopago.com${path}`);
+                const ref = url.searchParams.get('external_reference');
+                const matches = [...paymentsDb.values()].filter((p) => p.external_reference === ref);
+                return { results: matches };
+            }
+            if (method === 'GET' && path.startsWith('/v1/payments/')) {
+                const pid = decodeURIComponent(path.replace('/v1/payments/', ''));
+                const found = paymentsDb.get(pid);
+                if (!found) {
+                    const err = new Error('Pagamento não encontrado');
+                    err.statusCode = 404;
+                    throw err;
+                }
+                return found;
+            }
+            throw new Error(`Unexpected MP transport call: ${method} ${path}`);
+        });
+
+        // 1. /api/billing/plans deve expor Mercado Pago ativo
+        const plansRes = await reqJson('/api/billing/plans', { cookie: userA.cookie });
+        assert.equal(plansRes.status, 200);
+        assert.equal(plansRes.data.paymentProvider?.id, 'mercadopago');
+        assert.equal(plansRes.data.paymentProvider?.configured, true);
+        assert.equal(plansRes.data.sandboxMode, false);
+
+        // 2. Criar preferência Checkout Pro para plano Pro (R$ 49,90)
+        const chkPro = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: userA.cookie,
+            body: { planTier: 'pro' }
+        });
+        assert.equal(chkPro.status, 200);
+        assert.equal(chkPro.data.mode, 'mercadopago');
+        assert.ok(chkPro.data.checkoutUrl.includes('sandbox.mercadopago.com.br'));
+        proCheckoutId = chkPro.data.checkoutId;
+        assert.equal(prefsCreated[0].body.items[0].unit_price, 49.9);
+        assert.equal(prefsCreated[0].body.items[0].currency_id, 'BRL');
+
+        // Usuário permanece Free antes da confirmação real de pagamento
+        const prePlan = await reqJson('/api/billing/plans', { cookie: userA.cookie });
+        assert.equal(prePlan.data.currentPlan.id, 'free');
+        assert.equal(prePlan.data.pendingCheckout?.id, proCheckoutId);
+
+        // Registrar estados simulados de pagamentos no Mercado Pago
+        paymentsDb.set('100001', {
+            id: 100001,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 1.0, // adulterado / insuficiente
+            external_reference: proCheckoutId,
+            payment_method_id: 'pix'
+        });
+        paymentsDb.set('100002', {
+            id: 100002,
+            status: 'pending',
+            currency_id: 'BRL',
+            transaction_amount: 49.9,
+            external_reference: proCheckoutId,
+            payment_method_id: 'pix'
+        });
+        paymentsDb.set('100003', {
+            id: 100003,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 49.9,
+            external_reference: proCheckoutId,
+            payment_method_id: 'pix',
+            payer: { id: 987654321 }
+        });
+
+        // 3. Rejeita pagamento com valor menor que o oficial do plano
+        const tamperRes = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: userA.cookie,
+            body: { paymentId: '100001' }
+        });
+        assert.equal(tamperRes.status, 400);
+
+        // 4. Bloqueia usuário B tentando reivindicar pagamento da conta A
+        const hijackRes = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: userB.cookie,
+            body: { paymentId: '100003' }
+        });
+        assert.equal(hijackRes.status, 403);
+
+        // 5. PIX pendente não ativa o plano antes da compensação
+        const pendRes = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: userA.cookie,
+            body: { paymentId: '100002' }
+        });
+        assert.equal(pendRes.status, 200);
+        assert.equal(pendRes.data.activated, false);
+        assert.equal(pendRes.data.pending, true);
+
+        // 6. Webhook com x-signature inválido deve falhar com 401
+        const badSigHook = await reqJson('/api/billing/webhook?type=payment&data.id=100003', {
+            method: 'POST',
+            headers: {
+                'x-signature': 'ts=1742505638,v1=deadbeef',
+                'x-request-id': 'req-bad-1'
+            },
+            body: { type: 'payment', data: { id: '100003' } }
+        });
+        assert.equal(badSigHook.status, 401);
+
+        // 7. Webhook com assinatura HMAC-SHA256 válida ativa o plano Pro
+        const tsNow = Math.floor(Date.now() / 1000);
+        const goodSig = buildMpSignatureHeader({
+            dataId: '100003',
+            requestId: 'req-ok-1',
+            tsSec: tsNow,
+            secret: process.env.MERCADO_PAGO_WEBHOOK_SECRET
+        });
+        const okHook = await reqJson('/api/billing/webhook?type=payment&data.id=100003', {
+            method: 'POST',
+            headers: {
+                'x-signature': goodSig,
+                'x-request-id': 'req-ok-1'
+            },
+            body: { type: 'payment', action: 'payment.updated', data: { id: '100003' } }
+        });
+        assert.equal(okHook.status, 200);
+        assert.equal(okHook.data.received, true);
+        assert.equal(okHook.data.activated, true);
+        assert.equal(okHook.data.planTier, 'pro');
+
+        // 8. Reconfirmação / retorno de URL é idempotente (não duplica assinatura)
+        const idempRes = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: userA.cookie,
+            body: { paymentId: '100003', checkoutId: proCheckoutId }
+        });
+        assert.equal(idempRes.status, 200);
+        assert.equal(idempRes.data.activated, true);
+        assert.equal(idempRes.data.alreadyProcessed, true);
+
+        const subsAfterApprove = await query(
+            'SELECT plan_tier, provider, provider_payment_id, payment_method FROM subscriptions WHERE user_id = $1 AND provider_payment_id = $2',
+            [userA.data.user.id, '100003']
+        );
+        assert.equal(subsAfterApprove.rows.length, 1);
+        assert.equal(subsAfterApprove.rows[0].provider, 'mercadopago');
+        assert.equal(subsAfterApprove.rows[0].payment_method, 'pix');
+
+        // 9. Estorno / chargeback via webhook rebaixa o plano para Free e grava auditoria
+        paymentsDb.set('100003', {
+            ...paymentsDb.get('100003'),
+            status: 'refunded'
+        });
+        const refundSig = buildMpSignatureHeader({
+            dataId: '100003',
+            requestId: 'req-refund-1',
+            tsSec: tsNow,
+            secret: process.env.MERCADO_PAGO_WEBHOOK_SECRET
+        });
+        const refundHook = await reqJson('/api/billing/webhook?type=payment&data.id=100003', {
+            method: 'POST',
+            headers: {
+                'x-signature': refundSig,
+                'x-request-id': 'req-refund-1'
+            },
+            body: { type: 'payment', data: { id: '100003' } }
+        });
+        assert.equal(refundHook.status, 200);
+        assert.equal(refundHook.data.reversed, true);
+
+        const afterRefundPlans = await reqJson('/api/billing/plans', { cookie: userA.cookie });
+        assert.equal(afterRefundPlans.data.currentPlan.id, 'free');
+
+        // 10. Segundo checkout (Centro Neo R$ 299) confirmado apenas por checkoutId (busca via external_reference)
+        const chkWard = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: userA.cookie,
+            body: { planTier: 'ward' }
+        });
+        assert.equal(chkWard.status, 200);
+        wardCheckoutId = chkWard.data.checkoutId;
+        assert.equal(prefsCreated[1].body.items[0].unit_price, 299);
+
+        paymentsDb.set('200001', {
+            id: 200001,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 299.0,
+            external_reference: wardCheckoutId,
+            payment_method_id: 'master'
+        });
+
+        const confirmByCheckout = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: userA.cookie,
+            body: { checkoutId: wardCheckoutId }
+        });
+        assert.equal(confirmByCheckout.status, 200);
+        assert.equal(confirmByCheckout.data.activated, true);
+        assert.equal(confirmByCheckout.data.planTier, 'ward');
+
+        const meAfterWard = await reqJson('/api/auth/me', { cookie: userA.cookie });
+        assert.equal(meAfterWard.data.user.planTier, 'ward');
+    } finally {
+        setMercadoPagoTransportForTests(null);
+        if (prevToken === undefined) delete process.env.MERCADO_PAGO_ACCESS_TOKEN;
+        else process.env.MERCADO_PAGO_ACCESS_TOKEN = prevToken;
+        if (prevSecret === undefined) delete process.env.MERCADO_PAGO_WEBHOOK_SECRET;
+        else process.env.MERCADO_PAGO_WEBHOOK_SECRET = prevSecret;
+        if (prevSandbox === undefined) delete process.env.ALLOW_BILLING_SANDBOX;
+        else process.env.ALLOW_BILLING_SANDBOX = prevSandbox;
     }
 });

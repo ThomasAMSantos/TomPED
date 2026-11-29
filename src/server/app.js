@@ -200,6 +200,12 @@ function createApp() {
         message: 'Muitas exportações de backup em sequência. Aguarde alguns minutos.'
     });
 
+    const billingLimiter = createRateLimiter({
+        windowMs: 5 * 60 * 1000,
+        max: 30,
+        message: 'Muitas operações de pagamento em sequência. Aguarde alguns minutos.'
+    });
+
     app.use('/api/auth/login', loginLimiter);
     app.use('/api/auth/register', registerLimiter);
     app.use('/api/auth/profile', profileLimiter);
@@ -208,6 +214,8 @@ function createApp() {
     app.use('/api/invites', inviteLimiter);
     app.use('/api/backup', exportLimiter);
     app.use(/^\/api\/groups\/[^/]+\/audit-export$/, exportLimiter);
+    app.use('/api/billing/checkout', billingLimiter);
+    app.use('/api/billing/confirm', billingLimiter);
     app.use('/api/clinical', clinicalLimiter);
 
     const frontend = resolveFrontendPaths();

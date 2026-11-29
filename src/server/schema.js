@@ -190,7 +190,26 @@ const SCHEMA_STATEMENTS = [
     `ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL`,
     `ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_by TEXT REFERENCES users(id)`,
     `CREATE INDEX IF NOT EXISTS idx_groups_owner_active ON groups (owner_id, deleted_at)`,
-    `ALTER TABLE group_memberships ADD COLUMN IF NOT EXISTS pro_unlimited_access BOOLEAN NOT NULL DEFAULT FALSE`
+    `ALTER TABLE group_memberships ADD COLUMN IF NOT EXISTS pro_unlimited_access BOOLEAN NOT NULL DEFAULT FALSE`,
+    `CREATE TABLE IF NOT EXISTS billing_checkouts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plan_tier TEXT NOT NULL CHECK (plan_tier IN ('pro', 'ward')),
+        expected_cents INTEGER NOT NULL,
+        currency_id TEXT NOT NULL DEFAULT 'BRL',
+        provider TEXT NOT NULL DEFAULT 'mercadopago',
+        preference_id TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'canceled', 'expired')),
+        provider_payment_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        paid_at TIMESTAMPTZ
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_billing_checkouts_user ON billing_checkouts (user_id, created_at DESC)`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS provider_payment_id TEXT`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS external_reference TEXT`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS payment_method TEXT`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_provider_payment ON subscriptions (provider_payment_id)`
 ];
 
 module.exports = { SCHEMA_STATEMENTS };

@@ -53,13 +53,18 @@ async function createDriver() {
 
 async function ensureSchema() {
     if (state.schemaReady) return;
-    const check = await query("SELECT to_regclass('public.idx_users_verification_token_hash') AS ready");
-    if (check.rows[0]?.ready) {
-        const backupCheck = await query("SELECT to_regclass('public.activity_backups') AS ready");
-        if (backupCheck.rows[0]?.ready) {
-            state.schemaReady = true;
-            return;
-        }
+    const check = await query(
+        `SELECT
+            to_regclass('public.idx_users_email_hash') AS email_idx,
+            to_regclass('public.idx_users_verification_token_hash') AS verify_idx,
+            to_regclass('public.activity_backups') AS backups_tbl,
+            to_regclass('public.billing_checkouts') AS billing_tbl,
+            to_regclass('public.idx_subscriptions_provider_payment') AS sub_pay_idx`
+    );
+    const row = check.rows[0] || {};
+    if (row.email_idx && row.verify_idx && row.backups_tbl && row.billing_tbl && row.sub_pay_idx) {
+        state.schemaReady = true;
+        return;
     }
     for (const stmt of SCHEMA_STATEMENTS) {
         await query(stmt);

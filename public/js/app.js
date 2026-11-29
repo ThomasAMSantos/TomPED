@@ -346,6 +346,7 @@ async function bootstrapWorkspace() {
     updateTopbarUser();
     setActiveView('dashboard');
     if (boot.toastMsg) showToast(boot.toastMsg);
+    await handleBillingReturnFromUrl();
 
     if (boot.autoAcceptInvite && state.pendingInviteToken) {
         await acceptInviteToken(state.pendingInviteToken);
@@ -2157,26 +2158,126 @@ function openCalculatorsModal(tab = 'bhutani') {
     $('calculatorsModal').showModal();
 }
 
+async function handleBillingReturnFromUrl() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const billing = params.get('billing');
+        const paymentId = params.get('payment_id') || params.get('collection_id');
+        const checkoutId = params.get('checkout_id') || params.get('external_reference');
+        const statusParam = params.get('collection_status') || params.get('status');
+
+        if (!billing && !paymentId && !checkoutId) return;
+
+        if (window.history?.replaceState) {
+            window.history.replaceState({}, '', window.location.pathname || '/');
+        }
+
+        if (billing === 'failure' || statusParam === 'rejected' || statusParam === 'cancelled') {
+            showToast('❌ Pagamento não concluído no Mercado Pago.');
+            return;
+        }
+
+        const res = await apiRequest('/api/billing/confirm', {
+            method: 'POST',
+            body: {
+                paymentId: paymentId || null,
+                checkoutId: checkoutId || null
+            }
+        });
+
+        if (res.activated) {
+            state.user.planTier = res.planTier;
+            state.user.subscriptionStatus = 'active';
+            updateTopbarUser();
+            showToast(`⭐ Pagamento aprovado! Plano ${res.plan?.name || res.planTier} liberado por 30 dias.`);
+        } else if (res.pending) {
+            showToast('⏳ Pagamento aguardando confirmação do Mercado Pago (PIX/Boleto). Assim que compensar, seu plano será liberado.');
+        } else if (res.rejected) {
+            showToast('❌ Pagamento recusado ou cancelado no Mercado Pago.');
+        }
+    } catch (err) {
+        showToast(`⚠️ Não foi possível confirmar o pagamento agora: ${err.message}`);
+    }
+}
+
 // --- PLANS & PROFILE MODALS --- //
 async function openPlansModal() {
     const data = await apiRequest('/api/billing/plans');
     state.plans = data.plans;
     const currentId = data.currentPlan.id;
+    const mpConfigured = Boolean(data.paymentProvider?.configured);
+    const mpSandbox = Boolean(data.paymentProvider?.sandbox);
     const banner = $('plansSandboxBanner');
+    const pendingBar = $('plansPendingBar');
+
     if (banner) {
-        banner.innerHTML = data.sandboxMode
-            ? '<strong>Modo Sandbox Ativo:</strong> Em ambiente de testes você pode alternar entre os planos para validar permissões e limites.'
-            : '<strong>Planos e Segurança:</strong> Alterações para planos pagos exigem confirmação em gateway de pagamento (bloqueado contra upgrades não autorizados).';
+        let validUntilText = '';
+        if (data.subscription?.current_period_end && currentId !== 'free') {
+            validUntilText = ` Válido até ${formatShortDateBR(data.subscription.current_period_end)}.`;
+        }
+        if (mpConfigured) {
+            banner.innerHTML = `<strong>Checkout Seguro via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''}:</strong> Aceita <strong>PIX (liberação imediata)</strong>, Cartão de Crédito e Boleto para liberar 30 dias do plano escolhido.${escapeHtml(validUntilText)}`;
+        } else if (data.sandboxMode) {
+            banner.innerHTML = '<strong>Modo Sandbox Ativo:</strong> Em ambiente de testes você pode alternar entre os planos para validar permissões e limites.';
+        } else {
+            banner.innerHTML = '<strong>Planos e Segurança:</strong> Alterações para planos pagos exigem confirmação no Mercado Pago (bloqueado contra upgrades não autorizados).';
+        }
+    }
+
+    if (pendingBar) {
+        const pendText = $('plansPendingText');
+        const pendBtn = $('btnVerifyPendingMpPayment');
+        if (mpConfigured && data.pendingCheckout) {
+            const pendPlan = data.plans.find((p) => p.id === data.pendingCheckout.plan_tier);
+            if (pendText) {
+                pendText.innerHTML = `⏳ Há um pagamento iniciado para <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando confirmação (PIX/Boleto).`;
+            }
+            if (pendBtn) {
+                pendBtn.dataset.checkoutId = data.pendingCheckout.id;
+                pendBtn.onclick = async () => {
+                    pendBtn.disabled = true;
+                    try {
+                        const confirmRes = await apiRequest('/api/billing/confirm', {
+                            method: 'POST',
+                            body: { checkoutId: pendBtn.dataset.checkoutId }
+                        });
+                        if (confirmRes.activated) {
+                            state.user.planTier = confirmRes.planTier;
+                            state.user.subscriptionStatus = 'active';
+                            updateTopbarUser();
+                            showToast(`⭐ Pagamento confirmado! Plano ${confirmRes.plan?.name || confirmRes.planTier} liberado por 30 dias.`);
+                            $('plansModal').close();
+                            if (state.activeGroupId) await loadGroups(state.activeGroupId);
+                        } else if (confirmRes.pending) {
+                            showToast('⏳ Pagamento ainda pendente no Mercado Pago. Tente novamente em instantes após concluir o PIX.');
+                        } else {
+                            showToast('ℹ️ Checkout anterior foi encerrado ou recusado. Você pode iniciar um novo pagamento.');
+                            await openPlansModal();
+                        }
+                    } catch (err) {
+                        showToast(`❌ ${err.message}`);
+                    } finally {
+                        pendBtn.disabled = false;
+                    }
+                };
+            }
+            pendingBar.classList.remove('hidden');
+        } else {
+            if (pendText) pendText.textContent = '';
+            pendingBar.classList.add('hidden');
+        }
     }
 
     $('plansGrid').innerHTML = data.plans.map((p) => {
         const isCurrent = p.id === currentId;
-        const blockedPaid = !data.sandboxMode && !isCurrent && p.id !== 'free';
+        const blockedPaid = !mpConfigured && !data.sandboxMode && !isCurrent && p.id !== 'free';
         const btnLabel = isCurrent
             ? 'Ativo'
             : (blockedPaid
                 ? 'Pagamento em ativação'
-                : (data.sandboxMode ? 'Testar este Plano (Sandbox)' : 'Voltar para Gratuito'));
+                : (mpConfigured && p.id !== 'free'
+                    ? 'Assinar com Mercado Pago'
+                    : (data.sandboxMode ? 'Testar este Plano (Sandbox)' : 'Voltar para Gratuito')));
         return `
             <div class="plan-card ${isCurrent ? 'current' : ''}">
                 <div>
@@ -2195,15 +2296,34 @@ async function openPlansModal() {
     $('plansGrid').querySelectorAll('[data-choose-plan]').forEach((btn) => {
         btn.addEventListener('click', async () => {
             if (btn.disabled) return;
-            const res = await apiRequest('/api/billing/checkout', {
-                method: 'POST',
-                body: { planTier: btn.dataset.choosePlan }
-            });
-            state.user.planTier = btn.dataset.choosePlan;
-            updateTopbarUser();
-            showToast(`⭐ ${res.message}`);
-            $('plansModal').close();
-            if (state.activeGroupId) await loadGroups(state.activeGroupId);
+            const origText = btn.textContent;
+            const allBtns = $('plansGrid').querySelectorAll('[data-choose-plan]');
+            allBtns.forEach((b) => { b.disabled = true; });
+            btn.textContent = '⏳ Preparando pagamento...';
+
+            try {
+                const res = await apiRequest('/api/billing/checkout', {
+                    method: 'POST',
+                    body: { planTier: btn.dataset.choosePlan }
+                });
+                if (res.mode === 'mercadopago' && res.checkoutUrl) {
+                    showToast('💳 Abrindo checkout seguro do Mercado Pago...');
+                    window.location.href = res.checkoutUrl;
+                    return;
+                }
+                state.user.planTier = btn.dataset.choosePlan;
+                updateTopbarUser();
+                showToast(`⭐ ${res.message}`);
+                $('plansModal').close();
+                if (state.activeGroupId) await loadGroups(state.activeGroupId);
+            } catch (err) {
+                showToast(`❌ ${err.message}`);
+                allBtns.forEach((b) => {
+                    const pid = b.dataset.choosePlan;
+                    b.disabled = pid === currentId || (!mpConfigured && !data.sandboxMode && pid !== 'free');
+                });
+                btn.textContent = origText;
+            }
         });
     });
 
