@@ -6,8 +6,8 @@ const { getAllPlans, getPlan } = require('../plans');
 const { getActiveMembership, canManageGroup } = require('./groupRoutes');
 const { decryptText } = require('../cryptoStore');
 const { recordBackupSnapshot, sanitizeSnapshotUser } = require('../backupService');
-const { getPublicBaseUrl } = require('../mailer');
 const {
+    getPublicBaseUrl,
     getMercadoPagoConfig,
     verifyMercadoPagoWebhookSignature,
     createCheckoutPreference,

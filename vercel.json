@@ -23,8 +23,6 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.js" },
-    { "source": "/convite/(.*)", "destination": "/index.html" },
-    { "source": "/ativar", "destination": "/index.html" },
-    { "source": "/ativar/(.*)", "destination": "/index.html" }
+    { "source": "/convite/(.*)", "destination": "/index.html" }
   ]
 }

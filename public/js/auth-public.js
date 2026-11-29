@@ -83,53 +83,12 @@ async function loadInvitePreview(token) {
     }
 }
 
-function showAuthNotice(message = '', type = 'info') {
-    const banner = $('authNoticeBanner');
-    if (!banner) return;
-    banner.classList.remove('banner-info', 'banner-success', 'banner-warning', 'banner-danger');
-    if (!message) {
-        banner.textContent = '';
-        banner.classList.add('hidden');
-        return;
-    }
-    banner.classList.add(`banner-${type}`);
-    banner.textContent = message;
-    banner.classList.remove('hidden');
-}
-
-function selectAuthTab(tab, preserveNotice = false) {
+function selectAuthTab(tab) {
     const isLogin = tab === 'login';
     $('authTabLogin')?.classList.toggle('active', isLogin);
     $('authTabRegister')?.classList.toggle('active', !isLogin);
     $('loginForm')?.classList.toggle('hidden', !isLogin);
     $('registerForm')?.classList.toggle('hidden', isLogin);
-    $('verifyEmailPanel')?.classList.add('hidden');
-    if (!preserveNotice) {
-        showAuthNotice('');
-    }
-}
-
-function showVerifyPanel(email = '', noticeMsg = '', noticeType = 'info') {
-    $('authTabLogin')?.classList.remove('active');
-    $('authTabRegister')?.classList.remove('active');
-    $('loginForm')?.classList.add('hidden');
-    $('registerForm')?.classList.add('hidden');
-    $('verifyEmailPanel')?.classList.remove('hidden');
-    if (email && $('verifyEmailInput')) {
-        $('verifyEmailInput').value = email;
-    }
-    if ($('verifyCodeInput')) {
-        $('verifyCodeInput').value = '';
-        $('verifyCodeInput').focus();
-    }
-    showAuthNotice(noticeMsg, noticeType);
-}
-
-function detectVerificationTokenFromUrl() {
-    const params = new URLSearchParams(window.location.search);
-    const isActivatePath = /^\/ativar(?:\/.*)?$/.test(window.location.pathname);
-    const token = isActivatePath ? (params.get('token') || '') : (params.get('verify_token') || '');
-    return token.trim() || null;
 }
 
 function selectRegisterRole(role) {
@@ -200,7 +159,6 @@ async function enterAuthenticatedWorkspace(bootPayload) {
 
 async function handleLogin(e) {
     e.preventDefault();
-    showAuthNotice('');
     try {
         const res = await apiRequest('/api/auth/login', {
             method: 'POST',
@@ -218,25 +176,20 @@ async function handleLogin(e) {
             autoAcceptInvite: Boolean(authState.pendingInviteToken)
         });
     } catch (err) {
-        if (err.code === 'EMAIL_NOT_VERIFIED') {
-            showVerifyPanel(err.data?.email || $('loginEmail').value, err.message, 'warning');
-        }
         showPublicToast(`❌ ${err.message}`);
     }
 }
 
 async function handleRegister(e) {
     e.preventDefault();
-    showAuthNotice('');
     const roleType = $('regRoleType').value;
-    const typedEmail = $('regEmail').value;
     try {
         const res = await apiRequest('/api/auth/register', {
             method: 'POST',
             body: {
                 roleType,
                 name: $('regName').value,
-                email: typedEmail,
+                email: $('regEmail').value,
                 phone: $('regPhone')?.value || '',
                 password: $('regPassword').value,
                 crm: $('regCrm').value,
@@ -249,15 +202,6 @@ async function handleRegister(e) {
                 lgpdAccepted: $('regLgpdAccepted').checked
             }
         });
-        if (res.requiresEmailVerification) {
-            showVerifyPanel(
-                res.email || typedEmail,
-                res.message || 'Enviamos um link e código de 6 dígitos para o seu e-mail (válido por 1 hora).',
-                'success'
-            );
-            showPublicToast('📧 Verifique seu e-mail para ativar a conta.');
-            return;
-        }
         await enterAuthenticatedWorkspace({
             user: res.user,
             dbMode: res.dbMode,
@@ -267,56 +211,7 @@ async function handleRegister(e) {
             autoAcceptInvite: Boolean(authState.pendingInviteToken)
         });
     } catch (err) {
-        if (err.code === 'EMAIL_VERIFICATION_REQUIRED') {
-            showVerifyPanel(err.data?.email || typedEmail, err.message, 'warning');
-        }
         showPublicToast(`❌ ${err.message}`);
-    }
-}
-
-async function handleVerifyCode(e) {
-    e.preventDefault();
-    const email = $('verifyEmailInput')?.value || '';
-    const code = $('verifyCodeInput')?.value || '';
-    try {
-        const res = await apiRequest('/api/auth/verify-email', {
-            method: 'POST',
-            body: { email, code }
-        });
-        if ($('loginEmail') && (res.activatedEmail || email)) {
-            $('loginEmail').value = res.activatedEmail || email;
-        }
-        if ($('loginPassword')) $('loginPassword').value = '';
-        selectAuthTab('login', true);
-        showAuthNotice(`✅ ${res.message}`, 'success');
-        showPublicToast('✅ Conta ativada! Faça login para entrar.');
-    } catch (err) {
-        showAuthNotice(`❌ ${err.message}`, 'danger');
-        showPublicToast(`❌ ${err.message}`);
-    }
-}
-
-async function handleResendVerification() {
-    const email = ($('verifyEmailInput')?.value || '').trim();
-    if (!email) {
-        showAuthNotice('Informe o e-mail cadastrado antes de clicar em reenviar.', 'warning');
-        $('verifyEmailInput')?.focus();
-        return;
-    }
-    const btn = $('btnResendVerification');
-    if (btn) btn.disabled = true;
-    try {
-        const res = await apiRequest('/api/auth/resend-verification', {
-            method: 'POST',
-            body: { email }
-        });
-        showAuthNotice(`📧 ${res.message}`, 'info');
-        showPublicToast('📧 E-mail de ativação reenviado!');
-    } catch (err) {
-        showAuthNotice(`❌ ${err.message}`, 'danger');
-        showPublicToast(`❌ ${err.message}`);
-    } finally {
-        if (btn) btn.disabled = false;
     }
 }
 
@@ -354,17 +249,6 @@ function bindPublicEvents() {
 
     $('loginForm')?.addEventListener('submit', handleLogin);
     $('registerForm')?.addEventListener('submit', handleRegister);
-    $('verifyCodeForm')?.addEventListener('submit', handleVerifyCode);
-    $('btnResendVerification')?.addEventListener('click', handleResendVerification);
-    $('btnOpenVerifyFromLogin')?.addEventListener('click', () => {
-        showVerifyPanel($('loginEmail')?.value || '', 'Digite o e-mail cadastrado e o código de 6 dígitos recebido.', 'info');
-    });
-    $('btnBackToLogin')?.addEventListener('click', () => {
-        if ($('loginEmail') && $('verifyEmailInput')?.value) {
-            $('loginEmail').value = $('verifyEmailInput').value;
-        }
-        selectAuthTab('login');
-    });
 
     $('btnAcceptInviteBanner')?.addEventListener('click', () => {
         if (authState.workspaceLoaded) return;
@@ -381,47 +265,15 @@ async function bootstrapPublic() {
     initTheme();
     bindPublicEvents();
 
-    const verifyToken = detectVerificationTokenFromUrl();
-    if (verifyToken && window.history?.replaceState) {
-        window.history.replaceState({}, '', '/');
-    }
-
     const urlToken = detectInviteTokenFromUrl();
     if (urlToken) {
         await loadInvitePreview(urlToken);
-    }
-
-    let pendingVerificationResult = null;
-    if (verifyToken) {
-        try {
-            const verifyRes = await apiRequest('/api/auth/verify-email', {
-                method: 'POST',
-                body: { token: verifyToken }
-            });
-            pendingVerificationResult = { ok: true, res: verifyRes };
-        } catch (err) {
-            pendingVerificationResult = { ok: false, error: err };
-        }
     }
 
     try {
         const me = await apiRequest('/api/auth/me');
         if (!me.user) {
             showAuthView();
-            if (pendingVerificationResult) {
-                if (pendingVerificationResult.ok) {
-                    const { res } = pendingVerificationResult;
-                    if ($('loginEmail') && res.activatedEmail) {
-                        $('loginEmail').value = res.activatedEmail;
-                    }
-                    selectAuthTab('login', true);
-                    showAuthNotice(`✅ ${res.message}`, 'success');
-                    showPublicToast('✅ Conta ativada com sucesso!');
-                } else {
-                    showVerifyPanel('', `❌ ${pendingVerificationResult.error.message}`, 'danger');
-                    showPublicToast(`❌ ${pendingVerificationResult.error.message}`);
-                }
-            }
             return;
         }
         if (authState.pendingInviteToken && $('btnAcceptInviteBanner')) {
@@ -431,8 +283,7 @@ async function bootstrapPublic() {
             user: me.user,
             dbMode: me.dbMode,
             plans: me.plans || [],
-            bundleVersion: me.bundleVersion,
-            toastMsg: pendingVerificationResult?.ok ? `✅ ${pendingVerificationResult.res.message}` : ''
+            bundleVersion: me.bundleVersion
         });
     } catch (err) {
         showAuthView();

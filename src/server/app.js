@@ -173,16 +173,6 @@ function createApp() {
         max: 30,
         message: 'Muitas alterações de perfil em sequência. Aguarde alguns minutos.'
     });
-    const verifyLimiter = createRateLimiter({
-        windowMs: 15 * 60 * 1000,
-        max: 45,
-        message: 'Muitas tentativas de ativação. Aguarde alguns minutos.'
-    });
-    const resendLimiter = createRateLimiter({
-        windowMs: 15 * 60 * 1000,
-        max: 20,
-        message: 'Muitas solicitações de reenvio de e-mail. Aguarde alguns minutos.'
-    });
     const inviteLimiter = createRateLimiter({
         windowMs: 15 * 60 * 1000,
         max: 45,
@@ -209,8 +199,6 @@ function createApp() {
     app.use('/api/auth/login', loginLimiter);
     app.use('/api/auth/register', registerLimiter);
     app.use('/api/auth/profile', profileLimiter);
-    app.use('/api/auth/verify-email', verifyLimiter);
-    app.use('/api/auth/resend-verification', resendLimiter);
     app.use('/api/invites', inviteLimiter);
     app.use('/api/backup', exportLimiter);
     app.use(/^\/api\/groups\/[^/]+\/audit-export$/, exportLimiter);
@@ -261,12 +249,8 @@ function createApp() {
 
     app.use(express.static(frontend.publicRoot));
 
-    // SPA routes (ex: /convite/<token>, /ativar)
+    // SPA routes (ex: /convite/<token>)
     app.get(/^\/convite\/[^/]+$/, (req, res) => {
-        res.sendFile(path.join(frontend.publicRoot, 'index.html'));
-    });
-
-    app.get(['/ativar', /^\/ativar\/.*$/], (req, res) => {
         res.sendFile(path.join(frontend.publicRoot, 'index.html'));
     });
 

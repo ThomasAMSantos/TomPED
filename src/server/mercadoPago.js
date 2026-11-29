@@ -4,6 +4,35 @@ const { safeEqualHex } = require('./cryptoStore');
 const MP_API_BASE = 'https://api.mercadopago.com';
 let testMercadoPagoTransport = null;
 
+function getPublicBaseUrl(req = null) {
+    const explicit = (process.env.APP_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (explicit) return explicit;
+
+    if (process.env.VERCEL) {
+        if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_URL) {
+            return `https://${process.env.VERCEL_URL}`;
+        }
+        if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+            return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+        }
+        return 'https://tomped.vercel.app';
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+        return 'https://tomped.vercel.app';
+    }
+
+    const rawHost = req?.get ? String(req.get('host') || '').trim() : '';
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost)) {
+        const proto = req?.secure || String(req?.headers?.['x-forwarded-proto'] || '').includes('https')
+            ? 'https'
+            : 'http';
+        return `${proto}://${rawHost}`;
+    }
+
+    return `http://localhost:${process.env.PORT || 3000}`;
+}
+
 function getMercadoPagoConfig() {
     const accessToken = (process.env.MERCADO_PAGO_ACCESS_TOKEN || '').trim();
     const webhookSecret = (process.env.MERCADO_PAGO_WEBHOOK_SECRET || '').trim();
@@ -243,6 +272,7 @@ async function searchMercadoPagoPaymentsByExternalRef({ accessToken, externalRef
 }
 
 module.exports = {
+    getPublicBaseUrl,
     getMercadoPagoConfig,
     setMercadoPagoTransportForTests,
     verifyMercadoPagoWebhookSignature,

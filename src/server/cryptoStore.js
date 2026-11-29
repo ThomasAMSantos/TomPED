@@ -43,18 +43,6 @@ function blindHash(value) {
     return scopedHash('blind-index-v1', normalized);
 }
 
-function hashVerificationToken(token) {
-    const raw = String(token || '').trim();
-    if (!raw) return null;
-    return scopedHash('email-verify-token-v1', raw);
-}
-
-function hashVerificationCode(userId, code) {
-    const cleanCode = String(code || '').replace(/\s+/g, '');
-    if (!userId || !cleanCode) return null;
-    return scopedHash('email-verify-code-v1', `${userId}:${cleanCode}`);
-}
-
 function safeEqualHex(a, b) {
     if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
     if (a.length !== b.length || a.length % 2 !== 0) return false;
@@ -132,8 +120,6 @@ module.exports = {
     getAppSecret,
     scopedHash,
     blindHash,
-    hashVerificationToken,
-    hashVerificationCode,
     safeEqualHex,
     encryptText,
     decryptText,

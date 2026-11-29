@@ -152,7 +152,6 @@ function sanitizeUser(row) {
         planTier: row.plan_tier || 'free',
         subscriptionStatus: row.subscription_status || 'active',
         tokenVersion: Number(row.token_version || 1),
-        emailVerifiedAt: row.email_verified_at || null,
         lgpdAcceptedAt: row.lgpd_accepted_at,
         createdAt: row.created_at
     };
@@ -262,9 +261,6 @@ async function loadCurrentUser(req) {
     const { rows } = await query('SELECT * FROM users WHERE id = $1 LIMIT 1', [decoded.sub]);
     if (rows.length === 0) return null;
     const row = rows[0];
-    if (!row.email_verified_at) {
-        return null;
-    }
     if (decoded.tv !== undefined && Number(row.token_version || 1) !== Number(decoded.tv)) {
         return null;
     }
