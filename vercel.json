@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{build-private,public}/**"
+      "includeFiles": "{dist,build-private,public}/**"
     }
   },
   "headers": [
