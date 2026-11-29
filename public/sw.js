@@ -26,8 +26,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
-    // Nunca cachear chamadas /api (inclui módulos autenticados e dados clínicos/LGPD)
-    if (url.pathname.startsWith('/api/')) {
+    // Nunca cachear chamadas /api nem telemetria /_vercel (Analytics/Speed Insights)
+    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/_vercel/')) {
         return;
     }
     if (event.request.method !== 'GET') return;
