@@ -1,0 +1,1649 @@
+    <!-- VIEW 2: PAINEL DE GRUPOS E PACIENTES DA ENFERMARIA -->
+    <section id="viewDashboard" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+        <!-- Banner importação localStorage legado -->
+        <div id="legacyImportBanner" class="banner banner-warning hidden">
+            <div>
+                <strong>Detectamos pacientes salvos localmente neste navegador!</strong>
+                <div class="muted" id="legacyImportCount">Você pode migrar esses registros para o grupo selecionado na nuvem.</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+                <button type="button" class="btn-primary btn-sm" id="btnImportLegacy">☁️ Importar para este Grupo</button>
+                <button type="button" class="btn-outline btn-sm" id="btnDismissLegacy">Ignorar</button>
+            </div>
+        </div>
+
+        <!-- Seleção de Grupo -->
+        <div class="panel">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+                <div>
+                    <h2 style="margin-bottom:4px;">Grupos &amp; Enfermarias de Neonatologia</h2>
+                    <p class="muted" style="margin:0;">Selecione uma unidade/equipe ou entre usando o link de convite de um médico.</p>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                    <button type="button" class="btn-outline btn-sm" id="btnOpenJoinInvite">🔗 Entrar via Convite</button>
+                    <button type="button" class="btn-primary btn-sm hidden" id="btnOpenNewGroup">+ Criar Grupo / Setor</button>
+                </div>
+            </div>
+
+            <div id="groupsStrip" class="groups-strip mt-2"></div>
+        </div>
+
+        <!-- Conteúdo do Grupo Ativo -->
+        <div id="activeGroupPanel" class="panel hidden">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;">
+                <div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <h2 id="activeGroupName" style="margin:0;">--</h2>
+                        <span id="activeGroupSector" class="badge badge-primary">--</span>
+                        <span id="activeGroupRoleBadge" class="badge badge-muted">--</span>
+                    </div>
+                    <div class="muted mt-1" id="activeGroupMeta">--</div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;">
+                    <div class="tabs-bar" style="min-width:280px;">
+                        <button type="button" class="tab-btn active" data-group-tab="patients">👶 Pacientes</button>
+                        <button type="button" class="tab-btn" data-group-tab="team">👥 Equipe &amp; Convites</button>
+                        <button type="button" class="tab-btn" data-group-tab="audit">📜 Auditoria</button>
+                    </div>
+                    <button type="button" class="btn-danger-outline btn-sm hidden" id="btnOpenDeleteGroup" title="Excluir grupo da visualização ativa preservando histórico LGPD">🗑️ Excluir Grupo</button>
+                    <button type="button" class="btn-danger-outline btn-sm hidden" id="btnOpenLeaveGroup" title="Sair deste grupo e liberar sua vaga na equipe">🚪 Sair do Grupo</button>
+                </div>
+            </div>
+
+            <!-- SUB-TAB: PACIENTES DO GRUPO -->
+            <div id="groupTabPatients">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;margin-bottom:14px;">
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1;">
+                        <input type="search" id="patientSearchInput" placeholder="Buscar por leito ou nome do RN..." style="max-width:260px;">
+                        <select id="patientStatusFilter" style="max-width:170px;">
+                            <option value="internado">Internados</option>
+                            <option value="alta">Alta Hospitalar</option>
+                            <option value="all">Todos</option>
+                        </select>
+                        <select id="patientQuickFilter" style="max-width:210px;">
+                            <option value="all">Todos do filtro</option>
+                            <option value="pending_today">⏳ Aguardando evolução hoje</option>
+                            <option value="alerts">⚠️ Com alertas clínicos</option>
+                            <option value="pending_review">🩺 Pendente validação médica</option>
+                        </select>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <div class="view-toggle-group" role="group" aria-label="Modo de organização dos pacientes">
+                            <button type="button" class="view-toggle-btn active" id="btnViewGrid" title="Organizar pacientes em blocos">⊞ Blocos</button>
+                            <button type="button" class="view-toggle-btn" id="btnViewTable" title="Organizar pacientes em linhas e colunas">☰ Linhas / Colunas</button>
+                        </div>
+                        <button type="button" class="btn-success" id="btnNewPatient">+ Admitir Paciente</button>
+                    </div>
+                </div>
+
+                <div id="patientsGrid" class="patients-grid"></div>
+            </div>
+
+            <!-- SUB-TAB: EQUIPE E CONVITES -->
+            <div id="groupTabTeam" class="hidden">
+                <div id="inviteGeneratorBox" class="panel hidden" style="background:var(--bg-input);margin-bottom:16px;padding:16px;box-shadow:none;">
+                    <h3 style="margin-top:0;">Gerar Link de Convite</h3>
+                    <p class="muted" style="margin-top:0;">Envie o link gerado para estudantes/internos ou colegas médicos entrarem neste grupo.</p>
+                    <div class="grid-4">
+                        <div>
+                            <label for="inviteRole">Papel no Grupo</label>
+                            <select id="inviteRole">
+                                <option value="student">Estudante / Interno</option>
+                                <option value="doctor">Médico Plantonista</option>
+                                <option value="nurse">Enfermeiro(a)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="inviteLabel">Descrição (opcional)</label>
+                            <input type="text" id="inviteLabel" placeholder="Ex.: Internato Neo 2026">
+                        </div>
+                        <div>
+                            <label for="inviteExpiresDays">Validade (dias)</label>
+                            <input type="number" id="inviteExpiresDays" value="7" min="1" max="365">
+                        </div>
+                        <div>
+                            <label for="inviteMaxUses">Limite de usos (opcional)</label>
+                            <input type="number" id="inviteMaxUses" placeholder="Ilimitado" min="1">
+                        </div>
+                    </div>
+                    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                        <button type="button" class="btn-primary btn-sm" id="btnCreateInvite">🔗 Gerar Link de Convite</button>
+                        <div id="generatedInviteResult" class="hidden" style="display:flex;gap:8px;align-items:center;flex:1;min-width:240px;">
+                            <input type="text" id="generatedInviteUrl" readonly>
+                            <button type="button" class="btn-outline btn-sm" id="btnCopyGeneratedInvite">📋 Copiar</button>
+                        </div>
+                    </div>
+                </div>
+
+                <h3>Links de Convite Ativos</h3>
+                <div id="invitesList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px;"></div>
+
+                <h3>Membros do Grupo</h3>
+                <div id="proSeatSummaryBox" class="banner banner-info hidden" style="margin-bottom:12px;font-size:0.84rem;"></div>
+                <div id="membersList" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+
+            <!-- SUB-TAB: AUDITORIA DO SETOR -->
+            <div id="groupTabAudit" class="hidden">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+                    <div>
+                        <h3 style="margin:0;border:none;">Exportação de Auditoria da Unidade</h3>
+                        <p class="muted" style="margin:4px 0 0 0;">Registro completo de admissões, evoluções, edições no mesmo dia, coassinaturas e alterações campo a campo.</p>
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn-outline btn-sm" id="btnExportAuditCsv">📥 Baixar CSV</button>
+                        <button type="button" class="btn-outline btn-sm" id="btnExportAuditJson">📥 Baixar JSON</button>
+                    </div>
+                </div>
+                <div id="sectorAuditNotice" class="banner banner-info mt-3">
+                    <span>Para visualizar o histórico detalhado por paciente, abra qualquer paciente e acesse a aba <strong>Histórico de Auditoria</strong>.</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- VIEW 3: PRONTUÁRIO DO PACIENTE & EVOLUÇÃO DIÁRIA -->
+    <section id="viewPatient" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="panel">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;">
+                <div>
+                    <button type="button" class="btn-outline btn-sm" id="btnBackToWard">← Voltar para Pacientes</button>
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;">
+                        <span class="badge badge-primary" id="patientHeaderBed">Leito --</span>
+                        <h2 id="patientHeaderName" style="margin:0;">--</h2>
+                        <span class="badge badge-muted" id="patientHeaderHv">HV --</span>
+                        <span class="badge badge-success" id="patientHeaderStatus">Internado</span>
+                    </div>
+                    <div class="muted mt-1" id="patientHeaderSummary">--</div>
+                </div>
+
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                    <button type="button" class="btn-outline btn-sm" id="btnOpenBhutani">☀️ Icterícia / Bhutani</button>
+                    <button type="button" class="btn-outline btn-sm" id="btnOpenTig">💧 Hidratação / TIG</button>
+                    <button type="button" class="btn-outline btn-sm" id="btnEditPatientStatic">⚙️ Cadastro / Alta</button>
+                    <button type="button" class="btn-primary btn-sm" id="btnStartNewEvolution">+ Nova Evolução</button>
+                </div>
+            </div>
+
+            <div id="patientAlertsBox" class="alerta-box mt-2 hidden"></div>
+            <div id="patientPendingScreenings" class="mt-2" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
+            <div id="patientPendingExams" class="mt-2 hidden" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"></div>
+
+            <div class="svg-chart-wrap mt-3">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                    <strong style="font-size:0.84rem;">📈 Curva Ponderal do RN</strong>
+                    <span class="muted" id="weightCurveMeta" style="font-size:0.75rem;"></span>
+                </div>
+                <div id="weightChartContainer"></div>
+            </div>
+
+            <div class="tabs-bar mt-3">
+                <button type="button" class="tab-btn active" data-patient-tab="form">📝 Evolução de Hoje</button>
+                <button type="button" class="tab-btn" data-patient-tab="list">📋 Evoluções Salvas (<span id="evoCountBadge">0</span>)</button>
+                <button type="button" class="tab-btn" data-patient-tab="audit">🔒 Auditoria / Alterações (<span id="auditCountBadge">0</span>)</button>
+            </div>
+        </div>
+
+        <!-- SUB-TAB: FORMULÁRIO INTELIGENTE DE EVOLUÇÃO -->
+        <div id="patientTabForm" class="split-workspace">
+            <div class="panel">
+                <div id="editingEvolutionBanner" class="banner banner-warning hidden" style="margin-bottom:14px;">
+                    <div>
+                        <strong>Editando evolução de hoje</strong>
+                        <div class="muted" id="editingEvolutionInfo">Todas as mudanças serão registradas no histórico do servidor.</div>
+                    </div>
+                    <button type="button" class="btn-outline btn-sm" id="btnCancelEditEvolution">Cancelar Edição</button>
+                </div>
+
+                <form id="evolutionForm">
+                    <input type="hidden" id="evoEditId">
+
+                    <div class="grid-2">
+                        <div>
+                            <label for="evoLeito">Leito Atual</label>
+                            <input type="text" id="evoLeito" placeholder="Ex.: 1.2">
+                        </div>
+                        <div style="display:flex;align-items:flex-end;">
+                            <button type="button" class="btn-outline btn-sm" id="btnCopyPrevEvolution" style="width:100%;">📋 Puxar evolução e exame anteriores como base</button>
+                        </div>
+                    </div>
+
+                    <!-- PESO INTELIGENTE COM PESO DE ONTEM AUTOMÁTICO -->
+                    <div class="weight-box mt-3">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+                            <strong style="font-size:0.9rem;color:var(--primary);">⚖️ Controle Ponderal Inteligente</strong>
+                            <span class="muted" id="evoPrevWeightMeta" style="font-size:0.76rem;">--</span>
+                        </div>
+
+                        <div class="weight-stats">
+                            <div class="stat-tile">
+                                <span>Peso ao Nascer (PN)</span>
+                                <strong id="evoPnDisplay">--</strong>
+                            </div>
+                            <div class="stat-tile">
+                                <span>Peso Anterior (Automático)</span>
+                                <strong id="evoPrevWeightDisplay">Sem pesagem anterior</strong>
+                            </div>
+                            <div class="stat-tile">
+                                <span>Variação vs. PN</span>
+                                <strong id="evoVarPnDisplay">--</strong>
+                            </div>
+                            <div class="stat-tile">
+                                <span>Variação vs. Anterior</span>
+                                <strong id="evoVarDailyDisplay">--</strong>
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div>
+                                <label for="evoPesoHoje">Peso de Hoje (g)</label>
+                                <input type="number" id="evoPesoHoje" min="200" max="15000" placeholder="Ex.: 3580">
+                            </div>
+                            <div>
+                                <label for="evoIgSemanas">IG / Idade Corrigida (semanas - p/ Bhutani)</label>
+                                <input type="number" id="evoIgSemanas" min="22" max="44" step="0.5" placeholder="Ex.: 38">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TIPAGEM & SOROLOGIAS VISÍVEIS E EDITÁVEIS NA EVOLUÇÃO -->
+                    <div id="evoSerologyCard" class="mt-3" style="background:var(--bg-input);padding:12px;border-radius:10px;border:1px solid var(--border-color);">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <strong style="font-size:0.88rem;">🧬 Tipagem Sanguínea &amp; Sorologias (HIV, Sífilis, Hep B, STORCH)</strong>
+                            <button type="button" class="btn-outline btn-sm" id="btnToggleEvoSerology">✏️ Atualizar resultados / tipagem</button>
+                        </div>
+                        <div id="evoSerologySummary" class="mt-2" style="display:flex;flex-direction:column;gap:6px;font-size:0.82rem;"></div>
+                        <div id="evoPendingBanner" class="banner banner-warning hidden mt-2" style="font-size:0.8rem;"></div>
+
+                        <div id="evoSerologyEditor" class="hidden mt-3" style="border-top:1px dashed var(--border-color);padding-top:12px;">
+                            <div class="grid-2">
+                                <div style="display:flex;flex-direction:column;gap:8px;">
+                                    <div>
+                                        <label for="evoMaeTS">Tipo Sanguíneo Mãe</label>
+                                        <select id="evoMaeTS"><option>O+</option><option>O-</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>Aguardando resultado</option><option>Desconhecido</option></select>
+                                    </div>
+                                    <div>
+                                        <label for="evoMaeVDRL">Mãe VDRL</label>
+                                        <select id="evoMaeVDRL"><option value="NR">NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                        <div id="evoMaeVdrlDet" class="grid-2 mt-2 hidden">
+                                            <div><label for="evoMaeVdrlTit">Titulação</label><input type="text" id="evoMaeVdrlTit" placeholder="1:8 ou Aguardando"></div>
+                                            <div><label for="evoMaeVdrlData">Data Exame</label><input type="date" id="evoMaeVdrlData"></div>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label for="evoMaeTR">Mãe Teste Rápido / Sorologias (STORCH)</label>
+                                        <select id="evoMaeTR"><option value="NR">Todos NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                        <div id="evoMaeTrChecks" class="hidden">
+                                            <div class="checkbox-group">
+                                                <label><input type="checkbox" id="evoMaeTrHiv"> HIV</label>
+                                                <label><input type="checkbox" id="evoMaeTrHepb"> Hep B</label>
+                                                <label><input type="checkbox" id="evoMaeTrSif"> Sífilis</label>
+                                                <label><input type="checkbox" id="evoMaeTrHepc"> Hep C</label>
+                                                <label><input type="checkbox" id="evoMaeTrToxo"> Toxoplasmose</label>
+                                                <label><input type="checkbox" id="evoMaeTrCmv"> CMV</label>
+                                                <label><input type="checkbox" id="evoMaeTrRubeola"> Rubéola</label>
+                                                <label><input type="checkbox" id="evoMaeTrHerpes"> Herpes (HSV)</label>
+                                                <label><input type="checkbox" id="evoMaeTrHtlv"> HTLV</label>
+                                                <label><input type="checkbox" id="evoMaeTrChagas"> Chagas</label>
+                                                <label><input type="checkbox" id="evoMaeTrOutros"> Outras</label>
+                                            </div>
+                                            <input type="text" id="evoMaeTrOutrosTexto" class="hidden mt-1" placeholder="Especificar outra sorologia/TR...">
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div style="display:flex;flex-direction:column;gap:8px;">
+                                    <div>
+                                        <label for="evoRnTS">Tipo Sanguíneo RN</label>
+                                        <select id="evoRnTS"><option>O+</option><option>O-</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>Em andamento</option><option>Aguardando resultado</option><option>Não realizado</option></select>
+                                    </div>
+                                    <div>
+                                        <label for="evoRnVDRL">RN VDRL</label>
+                                        <select id="evoRnVDRL"><option value="NR">NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                        <div id="evoRnVdrlDet" class="grid-2 mt-2 hidden">
+                                            <div><label for="evoRnVdrlTit">Titulação</label><input type="text" id="evoRnVdrlTit" placeholder="1:4 ou Aguardando"></div>
+                                            <div><label for="evoRnVdrlData">Data Exame</label><input type="date" id="evoRnVdrlData"></div>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label for="evoRnTR">RN Teste Rápido / Sorologias (STORCH)</label>
+                                        <select id="evoRnTR"><option value="NR">Todos NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                        <div id="evoRnTrChecks" class="hidden">
+                                            <div class="checkbox-group">
+                                                <label><input type="checkbox" id="evoRnTrHiv"> HIV</label>
+                                                <label><input type="checkbox" id="evoRnTrHepb"> Hep B</label>
+                                                <label><input type="checkbox" id="evoRnTrSif"> Sífilis</label>
+                                                <label><input type="checkbox" id="evoRnTrHepc"> Hep C</label>
+                                                <label><input type="checkbox" id="evoRnTrToxo"> Toxoplasmose</label>
+                                                <label><input type="checkbox" id="evoRnTrCmv"> CMV</label>
+                                                <label><input type="checkbox" id="evoRnTrRubeola"> Rubéola</label>
+                                                <label><input type="checkbox" id="evoRnTrHerpes"> Herpes (HSV)</label>
+                                                <label><input type="checkbox" id="evoRnTrHtlv"> HTLV</label>
+                                                <label><input type="checkbox" id="evoRnTrChagas"> Chagas</label>
+                                                <label><input type="checkbox" id="evoRnTrOutros"> Outras</label>
+                                            </div>
+                                            <input type="text" id="evoRnTrOutrosTexto" class="hidden mt-1" placeholder="Especificar outra sorologia/TR do RN...">
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3>Sinais Vitais, Nutrição e Icterícia</h3>
+                    <div id="evoTemporalReminders" class="banner banner-warning hidden" style="margin-bottom:12px;font-size:0.82rem;"></div>
+
+                    <div class="grid-4">
+                        <div><label for="evoFc">FC (bpm)</label><input type="text" id="evoFc" placeholder="140"></div>
+                        <div><label for="evoFr">FR (irpm)</label><input type="text" id="evoFr" placeholder="48"></div>
+                        <div><label for="evoTax">Tax (°C)</label><input type="text" id="evoTax" placeholder="36.6"></div>
+                        <div><label for="evoSat">SatO2 (%)</label><input type="text" id="evoSat" placeholder="98"></div>
+                    </div>
+
+                    <div class="grid-3 mt-2">
+                        <div>
+                            <label for="evoDieta">Dieta / Aleitamento</label>
+                            <select id="evoDieta">
+                                <option value="">Selecione...</option>
+                                <option value="Aleitamento materno exclusivo (AME) livre demanda">AME livre demanda</option>
+                                <option value="Aleitamento materno + complemento (fórmula infantil)">AM + Complemento (fórmula)</option>
+                                <option value="Fórmula infantil de partida (exclusiva)">Fórmula infantil exclusiva</option>
+                                <option value="Fórmula infantil para prematuro">Fórmula para prematuro</option>
+                                <option value="Dieta por SOG / SNE">Dieta por SOG / SNE</option>
+                                <option value="Dieta zero (jejum / HV ou NPT)">Dieta zero (jejum / HV)</option>
+                                <option value="OUTRO">Outro (especificar)</option>
+                            </select>
+                            <input type="text" id="evoDietaOutro" class="hidden mt-1" placeholder="Especifique a dieta...">
+                        </div>
+                        <div>
+                            <label for="evoDiurese">Diurese (descrição)</label>
+                            <select id="evoDiurese">
+                                <option value="">Selecione...</option>
+                                <option value="Presente (espontânea, clara)">Presente (espontânea, clara)</option>
+                                <option value="Presente em fralda (adequada)">Presente em fralda (adequada)</option>
+                                <option value="Diminuída / Oligúria">Diminuída / Oligúria</option>
+                                <option value="Ausente até o momento">Ausente até o momento</option>
+                                <option value="Sonda vesical de demora (SVD)">Sonda vesical de demora (SVD)</option>
+                                <option value="OUTRO">Outro (especificar)</option>
+                            </select>
+                            <input type="text" id="evoDiureseOutro" class="hidden mt-1" placeholder="Descreva a diurese...">
+                        </div>
+                        <div>
+                            <label for="evoEvacuacoes">Evacuações</label>
+                            <select id="evoEvacuacoes">
+                                <option value="">Selecione...</option>
+                                <option value="Mecônio presente">Mecônio presente</option>
+                                <option value="Fezes de transição presentes">Fezes de transição presentes</option>
+                                <option value="Fezes amarelas/pastosas presentes">Fezes amarelas/pastosas</option>
+                                <option value="Ausentes (ainda não evacuou)">Ausentes (não evacuou)</option>
+                                <option value="Fezes líquidas / diarreia">Fezes líquidas / diarreia</option>
+                                <option value="OUTRO">Outro (especificar)</option>
+                            </select>
+                            <input type="text" id="evoEvacuacoesOutro" class="hidden mt-1" placeholder="Descreva as evacuações...">
+                        </div>
+                    </div>
+
+                    <div class="grid-3 mt-2">
+                        <div><label for="evoDiureseMl">Diurese Volume (mL - opcional)</label><input type="number" id="evoDiureseMl" min="0" placeholder="Ex.: 180"></div>
+                        <div><label for="evoDiureseHoras">Período (h)</label><input type="number" id="evoDiureseHoras" value="24" min="1" max="48"></div>
+                        <div><label for="evoDiureseCalcDisplay">Débito Urinário (mL/kg/h)</label><input type="text" id="evoDiureseCalcDisplay" class="readonly-calc" readonly placeholder="Auto"></div>
+                    </div>
+
+                    <div class="grid-3 mt-2">
+                        <div>
+                            <label for="evoBt">Bilirrubina Total (mg/dL)</label>
+                            <input type="number" id="evoBt" step="0.1" min="0" placeholder="Ex.: 11.4">
+                            <label class="checkbox-inline mt-1" style="font-size:0.75rem;">
+                                <input type="checkbox" id="evoFatorNeuro"> Fator neurotoxicidade (ABO/Rh/sepse)
+                            </label>
+                        </div>
+                        <div>
+                            <label for="evoFototerapia">Fototerapia</label>
+                            <select id="evoFototerapia">
+                                <option value="Não">Não</option>
+                                <option value="Sim - Simples">Sim - Simples</option>
+                                <option value="Sim - Dupla/Bilitron">Sim - Dupla/Bilitron</option>
+                                <option value="Suspensa">Suspensa</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="evoTigResumo">Hidratação Venosa / TIG</label>
+                            <input type="text" id="evoTigResumo" placeholder="Opcional ou via calculadora">
+                        </div>
+                    </div>
+                    <div id="evoBhutaniInline" class="banner banner-info hidden mt-2" style="font-size:0.82rem;"></div>
+
+                    <!-- PROTOCOLOS CLÍNICOS CONTEXTUAIS -->
+                    <div id="evoProtHiv" class="hidden mt-3" style="background:var(--danger-bg);padding:12px;border-radius:10px;border:1px solid rgba(239,68,68,0.35);">
+                        <strong style="font-size:0.86rem;">🩸 Protocolo Exposição Perinatal ao HIV</strong>
+                        <p class="muted" style="margin:4px 0 8px 0;font-size:0.78rem;">Aleitamento materno contraindicado automaticamente no texto e conduta.</p>
+                        <label for="evoHivTarv">Mãe realizou TARV adequada e CV &lt; 1.000 cópias/mL?</label>
+                        <select id="evoHivTarv">
+                            <option value="DESCONHECIDO">Desconhecido / Não realizada</option>
+                            <option value="SIM">Sim (baixo risco — AZT 28 dias)</option>
+                            <option value="NAO">Não / CV detectável (alto risco — esquema combinado)</option>
+                        </select>
+                    </div>
+
+                    <div id="evoProtHepb" class="hidden mt-3" style="background:var(--warning-bg);padding:12px;border-radius:10px;border:1px solid rgba(245,158,11,0.35);">
+                        <strong style="font-size:0.86rem;">💉 Protocolo Exposição Perinatal à Hepatite B (HBsAg+)</strong>
+                        <div class="checkbox-group" style="margin-top:8px;">
+                            <label><input type="checkbox" id="evoHepbVacina"> Vacina Hep B aplicada (&lt;12h)</label>
+                            <label><input type="checkbox" id="evoHepbIghahb"> Imunoglobulina IGHAHB aplicada (&lt;12h)</label>
+                        </div>
+                    </div>
+
+                    <div id="evoProtHemolise" class="hidden mt-3" style="background:var(--info-bg);padding:12px;border-radius:10px;border:1px solid var(--border-color);">
+                        <strong style="font-size:0.86rem;">🔬 Vigilância Hemolítica (Incompatibilidade ABO / Rh)</strong>
+                        <div class="grid-3 mt-2">
+                            <div>
+                                <label for="evoCoombsDireto">Coombs Direto (TD)</label>
+                                <select id="evoCoombsDireto"><option value="Pendente">Pendente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Negativo">Negativo</option><option value="Positivo">Positivo</option><option value="Não realizado">Não realizado</option></select>
+                            </div>
+                            <div>
+                                <label for="evoReticulocitos">Reticulócitos (%)</label>
+                                <input type="text" id="evoReticulocitos" placeholder="Ex.: 3.5% ou Aguardando">
+                            </div>
+                            <div id="evoAntiDWrap">
+                                <label for="evoAntiDMaterna">Anti-D Materna (Rh-)</label>
+                                <select id="evoAntiDMaterna"><option value="Pendente">Pendente (&lt;72h)</option><option value="Aplicada">Aplicada</option><option value="Não indicada">Não indicada</option><option value="Aguardando tipagem do RN">Aguardando tipagem do RN</option></select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="evoProtHipoglicemia" class="hidden mt-3" style="background:var(--warning-bg);padding:12px;border-radius:10px;border:1px solid rgba(245,158,11,0.35);">
+                        <strong style="font-size:0.86rem;">🍬 Protocolo de Rastreio de Hipoglicemia Neonatal</strong>
+                        <div class="grid-2 mt-2">
+                            <div>
+                                <label for="evoMenorDextro">Menor Dextro do Plantão (mg/dL)</label>
+                                <input type="number" id="evoMenorDextro" min="5" max="400" placeholder="Ex.: 58">
+                            </div>
+                            <div>
+                                <label for="evoDextroStatus">Controle Glicêmico</label>
+                                <select id="evoDextroStatus">
+                                    <option value="Em controle">Em controle seriado (1h/2h/3h/6h/12h/24h)</option>
+                                    <option value="Normalizado">Normalizado (≥ 45 mg/dL estável)</option>
+                                    <option value="Necessitou SG10%">Necessitou SG 10% / TIG</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="mt-3" style="background:var(--bg-input);padding:10px 12px;border-radius:8px;border:1px solid var(--border-color);">
+                        <label style="margin-bottom:6px;">🦠 Fatores de Risco Infeccioso / Hipoglicemia Maternos</label>
+                        <div class="checkbox-group" style="margin-top:0;">
+                            <label><input type="checkbox" id="evoMaeDiabetica"> Mãe Diabética (DM/DMG)</label>
+                            <label><input type="checkbox" id="evoRiscBr18"> Bolsa rota ≥ 18h</label>
+                            <label><input type="checkbox" id="evoRiscFebre"> Febre materna / Corio</label>
+                            <label><input type="checkbox" id="evoRiscEgb"> EGB+ sem profilaxia ≥ 4h</label>
+                            <label><input type="checkbox" id="evoRiscItu"> ITU não tratada</label>
+                        </div>
+                    </div>
+
+                    <h3>Antibióticos e Dispositivos (carregados automaticamente)</h3>
+                    <div class="grid-2">
+                        <div>
+                            <label>Antibióticos em Uso</label>
+                            <div id="atbListContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
+                            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                                <select id="newAtbName" style="flex:1;min-width:140px;">
+                                    <option value="">Selecione o ATB...</option>
+                                    <option value="Ampicilina">Ampicilina</option>
+                                    <option value="Gentamicina">Gentamicina</option>
+                                    <option value="Benzilpenicilina Cristalina">Penicilina Cristalina</option>
+                                    <option value="Benzilpenicilina Procaína">Penicilina Procaína</option>
+                                    <option value="Benzilpenicilina Benzatina">Penicilina Benzatina</option>
+                                    <option value="Oxacilina">Oxacilina</option>
+                                    <option value="Cefotaxima">Cefotaxima</option>
+                                    <option value="Cefepime">Cefepime</option>
+                                    <option value="Vancomicina">Vancomicina</option>
+                                    <option value="Meropenem">Meropenem</option>
+                                    <option value="Amicacina">Amicacina</option>
+                                    <option value="OUTRO">Outro ATB...</option>
+                                </select>
+                                <input type="number" id="newAtbDay" value="1" min="1" style="max-width:68px;" title="Dia atual">
+                                <input type="number" id="newAtbTotal" placeholder="Dias" min="1" style="max-width:72px;" title="Total previsto">
+                                <button type="button" class="btn-outline btn-sm" id="btnAddAtb">+</button>
+                            </div>
+                            <input type="text" id="newAtbOutro" class="hidden mt-1" placeholder="Digite o nome do antibiótico...">
+                        </div>
+                        <div>
+                            <label>Dispositivos / Suporte</label>
+                            <div id="dispListContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
+                            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                                <select id="newDispName" style="flex:1;min-width:140px;">
+                                    <option value="">Selecione o dispositivo...</option>
+                                    <option value="Acesso Venoso Periférico (AVP)">AVP</option>
+                                    <option value="Cateter Umbilical Venoso (CVU)">CVU</option>
+                                    <option value="Cateter Umbilical Arterial (CUA)">CUA</option>
+                                    <option value="PICC">PICC</option>
+                                    <option value="CPAP Nasal">CPAP Nasal</option>
+                                    <option value="Cateter Nasal O2">Cateter Nasal O2</option>
+                                    <option value="VM / Tubo Orotraqueal (TOT)">VM / TOT</option>
+                                    <option value="Sonda Orogástrica (SOG)">Sonda Orogástrica (SOG)</option>
+                                    <option value="Sonda Vesical (SVD)">Sonda Vesical (SVD)</option>
+                                    <option value="OUTRO">Outro dispositivo...</option>
+                                </select>
+                                <input type="number" id="newDispDay" value="1" min="1" style="max-width:68px;" title="Dia">
+                                <button type="button" class="btn-outline btn-sm" id="btnAddDisp">+</button>
+                            </div>
+                            <input type="text" id="newDispOutro" class="hidden mt-1" placeholder="Digite o dispositivo / suporte...">
+                        </div>
+                    </div>
+
+                    <h3>Exames Laboratoriais &amp; Complementares (resultados completos, parciais ou aguardando)</h3>
+                    <div id="evoLabsListContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
+                    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                        <select id="newLabName" style="flex:1.4;min-width:165px;">
+                            <option value="">Selecione o exame...</option>
+                            <option value="Hemograma Completo">Hemograma Completo</option>
+                            <option value="PCR (Proteína C Reativa)">PCR (Proteína C Reativa)</option>
+                            <option value="Hemocultura (HMC)">Hemocultura (HMC)</option>
+                            <option value="Bilirrubinas (BT/BD/BI)">Bilirrubinas (BT/BD/BI)</option>
+                            <option value="Glicemia Capilar / Sérica">Glicemia Capilar / Sérica</option>
+                            <option value="Gasometria (Venosa/Arterial)">Gasometria (Venosa/Arterial)</option>
+                            <option value="Eletrólitos (Na/K/Ca/Mg)">Eletrólitos (Na/K/Ca/Mg)</option>
+                            <option value="Função Renal (Ur/Cr)">Função Renal (Ur/Cr)</option>
+                            <option value="Função Hepática (TGO/TGP)">Função Hepática (TGO/TGP)</option>
+                            <option value="Coombs / Reticulócitos">Coombs / Reticulócitos</option>
+                            <option value="Sorologias STORCH / VDRL">Sorologias STORCH / VDRL</option>
+                            <option value="Líquor (LCR)">Líquor (LCR)</option>
+                            <option value="RX Tórax / Ossos Longos / Abdome">RX Tórax / Ossos Longos / Abdome</option>
+                            <option value="USG Transfontanela / Abdome / Renal">USG Transfontanela / Abdome / Renal</option>
+                            <option value="Ecocardiograma">Ecocardiograma</option>
+                            <option value="Urocultura / EAS">Urocultura / EAS</option>
+                            <option value="OUTRO">Outro exame...</option>
+                        </select>
+                        <select id="newLabStatus" style="flex:1;min-width:155px;">
+                            <option value="Aguardando resultado">Aguardando resultado</option>
+                            <option value="Parcial (em andamento)">Parcial (em andamento)</option>
+                            <option value="Solicitado / A coletar">Solicitado / A coletar</option>
+                            <option value="Normal / Negativo">Normal / Negativo</option>
+                            <option value="Alterado / Positivo">Alterado / Positivo</option>
+                            <option value="Não realizado / Sem indicação">Não realizado / Sem indicação</option>
+                        </select>
+                        <input type="text" id="newLabResult" style="flex:1.4;min-width:165px;" placeholder="Resultado / obs. parcial (opcional)">
+                        <button type="button" class="btn-outline btn-sm" id="btnAddLab">+</button>
+                    </div>
+                    <input type="text" id="newLabOutro" class="hidden mt-1" placeholder="Digite o nome do exame complementar...">
+
+                    <h3>Triagens Neonatais &amp; Vacinas (progresso acumulado)</h3>
+                    <div class="grid-3">
+                        <div><label for="evoCoracaozinho">Coraçãozinho</label><select id="evoCoracaozinho"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                        <div><label for="evoOrelhinha">Orelhinha</label><select id="evoOrelhinha"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                        <div><label for="evoOlhinho">Olhinho</label><select id="evoOlhinho"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                    </div>
+                    <div class="grid-3 mt-2">
+                        <div>
+                            <label for="evoLinguinha">Linguinha</label>
+                            <select id="evoLinguinha"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select>
+                        </div>
+                        <div><label for="evoPezinho">Pezinho</label><select id="evoPezinho"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                        <div>
+                            <label for="evoVacinas">Vacinas (BCG e Hep B)</label>
+                            <select id="evoVacinas">
+                                <option>Realizados</option>
+                                <option>Não Realizados</option>
+                                <option>Apenas BCG realizada</option>
+                                <option>Apenas Hep B realizada</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="evoCoracaozinhoDetalhes" class="grid-3 mt-2 hidden" style="background:var(--bg-input);padding:10px;border-radius:8px;border:1px solid var(--border-color);">
+                        <div><label for="evoCoracaozinhoMsd">SatO2 MSD (%)</label><input type="number" id="evoCoracaozinhoMsd" min="50" max="100" placeholder="98"></div>
+                        <div><label for="evoCoracaozinhoMi">SatO2 MI (%)</label><input type="number" id="evoCoracaozinhoMi" min="50" max="100" placeholder="97"></div>
+                        <div><label for="evoCoracaozinhoCalc">Resultado Auto</label><input type="text" id="evoCoracaozinhoCalc" class="readonly-calc" readonly placeholder="Dif. <3% e ≥95%"></div>
+                    </div>
+                    <div id="evoLinguinhaDetalhes" class="grid-2 mt-2 hidden" style="background:var(--bg-input);padding:10px;border-radius:8px;border:1px solid var(--border-color);">
+                        <div>
+                            <label for="evoLinguinhaProc">Procedimento Linguinha</label>
+                            <select id="evoLinguinhaProc">
+                                <option value="Frenotomia realizada">Frenotomia realizada</option>
+                                <option value="Frenectomia realizada">Frenectomia realizada</option>
+                                <option value="Não realizado">Não realizado</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="evoLinguinhaProcData">Data do Procedimento</label>
+                            <input type="date" id="evoLinguinhaProcData">
+                        </div>
+                    </div>
+
+                    <!-- MÓDULO SÍFILIS MS -->
+                    <div id="evoModuloSifilis" class="hidden mt-3" style="background:var(--info-bg);padding:14px;border-radius:10px;border:1px solid var(--border-color);">
+                        <h3 style="margin-top:0;border:none;">Manejo de Sífilis (Fluxograma MS)</h3>
+                        <div class="grid-2">
+                            <div>
+                                <label for="evoSifTratMae">Mãe tratada adequadamente na gestação?</label>
+                                <select id="evoSifTratMae">
+                                    <option value="NA">Não se aplica / Sem diagnóstico</option>
+                                    <option value="SIM">Sim, adequadamente tratada</option>
+                                    <option value="NAO">Não (ou tratamento inadequado)</option>
+                                    <option value="AGUARDANDO">Documentação incompleta / Aguardando comprovação</option>
+                                </select>
+                            </div>
+                            <div id="divEvoSifVdrlMaior" class="hidden">
+                                <label for="evoSifVdrlMaior">VDRL do RN ≥ 2 diluições MAIOR?</label>
+                                <select id="evoSifVdrlMaior"><option value="">Selecione...</option><option value="AGUARDANDO">Aguardando resultado do VDRL</option><option value="SIM">Sim</option><option value="NAO">Não</option></select>
+                            </div>
+                            <div id="divEvoSifExFisico" class="hidden">
+                                <label for="evoSifExFisico">Exame físico normal?</label>
+                                <select id="evoSifExFisico"><option value="">Selecione...</option><option value="AGUARDANDO">Aguardando reavaliação</option><option value="SIM">Sim</option><option value="NAO">Não</option></select>
+                            </div>
+                            <div id="divEvoSifVdrlNR" class="hidden">
+                                <label for="evoSifVdrlNR">VDRL do RN NÃO reagente?</label>
+                                <select id="evoSifVdrlNR"><option value="">Selecione...</option><option value="AGUARDANDO">Aguardando resultado do VDRL</option><option value="SIM">Sim (Não reagente)</option><option value="NAO">Não (Reagente)</option></select>
+                            </div>
+                        </div>
+                        <div id="divEvoSifExames" class="grid-2 mt-2 hidden">
+                            <div>
+                                <label for="evoSifTodosNormais">Ex. Físico, HEMO, Líquor e RX normais E VDRL NR?</label>
+                                <select id="evoSifTodosNormais">
+                                    <option value="AGUARDANDO">Aguardando resultados</option>
+                                    <option value="SIM">Sim, todos normais</option>
+                                    <option value="NAO">Não (alteração ou VDRL Reagente)</option>
+                                </select>
+                            </div>
+                            <div id="divEvoSifLiquorNormal" class="hidden">
+                                <label for="evoSifLiquorNormal">Líquor normal?</label>
+                                <select id="evoSifLiquorNormal"><option value="AGUARDANDO">Aguardando</option><option value="SIM">Sim</option><option value="NAO">Não</option></select>
+                            </div>
+                        </div>
+                        <div id="evoResSifilis" class="banner banner-info mt-2 hidden" style="font-size:0.82rem;"></div>
+                    </div>
+
+                    <h3>Textos Clínicos</h3>
+                    <div>
+                        <label for="evoTextoEvolucao">Evolução</label>
+                        <textarea id="evoTextoEvolucao"></textarea>
+                    </div>
+
+                    <div class="grid-2 mt-2">
+                        <div>
+                            <label for="evoModeloExame">Modelo de Exame Físico</label>
+                            <select id="evoModeloExame">
+                                <option value="RNT">Padrão Normal (RNT)</option>
+                                <option value="RNPT">Padrão Normal (RNPT)</option>
+                                <option value="BRANCO">Em Branco</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="quick-tags mt-2">
+                        <button type="button" class="tag" data-tag="Icterícia Zona I">+ Icterícia Z1</button>
+                        <button type="button" class="tag" data-tag="Icterícia Zona II-III">+ Icterícia Z2-3</button>
+                        <button type="button" class="tag" data-tag="Sopro sistólico pancardíaco">+ Sopro</button>
+                        <button type="button" class="tag" data-tag="Desconforto respiratório leve">+ Desconf. Resp.</button>
+                        <button type="button" class="tag" data-tag="Coto umbilical com secreção">+ Coto Alterado</button>
+                    </div>
+                    <textarea id="evoExameFisico" style="min-height:190px;"></textarea>
+
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+                        <label for="evoConduta" style="margin:0;">Conduta</label>
+                        <select id="evoModeloConduta" style="width:auto;padding:4px 10px;font-size:0.8rem;">
+                            <option value="HABIL">Tempo Hábil</option>
+                            <option value="ALTA">Alta Hospitalar</option>
+                        </select>
+                    </div>
+                    <div id="evoPreDischargeWarning" class="alerta-box mt-2 hidden"></div>
+                    <textarea id="evoConduta" class="mt-1" style="min-height:110px;"></textarea>
+
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;">
+                        <button type="submit" class="btn-success" id="btnSaveEvolution">💾 Salvar Evolução no Servidor</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- PREVIEW AO VIVO -->
+            <div class="panel" style="position:sticky;top:16px;">
+                <h2>
+                    Pré-visualização
+                    <span style="display:flex;gap:6px;">
+                        <button type="button" class="btn-primary btn-sm" id="btnCopyPreview">📋 Copiar</button>
+                        <button type="button" class="btn-outline btn-sm" id="btnPrintPreview">🖨️ Imprimir</button>
+                    </span>
+                </h2>
+                <div id="outputPreview">Preencha os campos para visualizar o texto...</div>
+                <p class="muted mt-2" style="font-size:0.75rem;">
+                    Ao salvar no servidor, o carimbo automático com seu Nome, CRM/RQE ou Matrícula e horário exato do servidor será anexado e auditado.
+                </p>
+            </div>
+        </div>
+
+        <!-- SUB-TAB: LISTA DE EVOLUÇÕES SALVAS -->
+        <div id="patientTabList" class="panel hidden">
+            <h2>Evoluções Registradas do Paciente</h2>
+            <div id="evolutionsTimeline" class="timeline-list"></div>
+        </div>
+
+        <!-- SUB-TAB: HISTÓRICO DE AUDITORIA IMUTÁVEL -->
+        <div id="patientTabAudit" class="panel hidden">
+            <h2>Histórico Imutável de Auditoria (Servidor)</h2>
+            <p class="muted" style="margin-top:0;">Todas as criações, edições no mesmo dia, validações de preceptoria e alterações cadastrais ficam gravadas permanentemente com autor, registro profissional, data/hora e campos alterados.</p>
+            <div id="auditTimeline" class="timeline-list"></div>
+        </div>
+    </section>
+
+    <!-- VIEW 4: PÁGINA DEDICADA DE ADMISSÃO / EDIÇÃO DE CADASTRO -->
+    <section id="viewAdmission" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="panel">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+                <div>
+                    <button type="button" class="btn-outline btn-sm" id="btnAdmissionBack">← Voltar</button>
+                    <h2 id="admissionPageTitle" style="margin:10px 0 2px 0;">Admitir Novo Paciente</h2>
+                    <p class="muted" id="admissionPageSubtitle" style="margin:0;">Preencha os dados do nascimento, triagens e a evolução inicial completa em uma única página.</p>
+                </div>
+            </div>
+        </div>
+
+        <div id="admissionLayout" class="split-workspace">
+            <div class="panel">
+                <form id="patientStaticForm">
+                    <input type="hidden" id="pmPatientId">
+
+                    <div class="grid-3">
+                        <div><label for="pmLeito">Leito *</label><input type="text" id="pmLeito" placeholder="Ex.: 1.1"></div>
+                        <div style="grid-column:span 2;"><label for="pmNome">Nome do Paciente *</label><input type="text" id="pmNome" required placeholder="Ex.: RN de Maria Silva"></div>
+                    </div>
+
+                    <div id="pmStatusWrapper" class="mt-2 hidden">
+                        <label for="pmStatus">Status no Setor</label>
+                        <select id="pmStatus">
+                            <option value="internado">Internado</option>
+                            <option value="alta">Alta Hospitalar</option>
+                            <option value="transferido">Transferido</option>
+                            <option value="obito">Óbito</option>
+                        </select>
+                    </div>
+
+                    <h3>Nascimento e Antropometria</h3>
+                    <div class="grid-4">
+                        <div>
+                            <label for="pmTipoParto">Tipo de Parto</label>
+                            <select id="pmTipoParto">
+                                <option value="PC">Parto Cesárea (PC)</option>
+                                <option value="PN">Parto Normal (PN)</option>
+                                <option value="Fórceps">Fórceps</option>
+                            </select>
+                        </div>
+                        <div id="pmMotivoPcWrap">
+                            <label for="pmMotivoPC">Motivo da Cesárea</label>
+                            <select id="pmMotivoPC">
+                                <option value="">Selecione...</option>
+                                <option value="Iteratividade (cesárea prévia)">Iteratividade (cesárea prévia)</option>
+                                <option value="Desproporção céfalo-pélvica (DCP)">Desproporção céfalo-pélvica</option>
+                                <option value="Distócia / Parada de progressão">Distócia / Parada de progressão</option>
+                                <option value="DHEG / Pré-eclâmpsia / Eclâmpsia">DHEG / Pré-eclâmpsia</option>
+                                <option value="Sofrimento fetal agudo">Sofrimento fetal agudo</option>
+                                <option value="Apresentação pélvica / córmica">Apresentação pélvica / córmica</option>
+                                <option value="Placenta prévia / DPP">Placenta prévia / DPP</option>
+                                <option value="Desejo materno">Desejo materno</option>
+                                <option value="Não informado">Não informado</option>
+                                <option value="OUTRO">Outro motivo...</option>
+                            </select>
+                            <input type="text" id="pmMotivoPCOutro" class="hidden mt-1" placeholder="Especifique o motivo...">
+                        </div>
+                        <div><label for="pmDataNasc">Data Nascimento</label><input type="date" id="pmDataNasc"></div>
+                        <div><label for="pmHoraNasc">Hora Nascimento</label><input type="time" id="pmHoraNasc"></div>
+                    </div>
+
+                    <div class="grid-4 mt-2">
+                        <div><label for="pmHvAuto">Horas de Vida (HV)</label><input type="text" id="pmHvAuto" class="readonly-calc" readonly placeholder="Auto"></div>
+                        <div><label for="pmApgar">Apgar</label><input type="text" id="pmApgar" placeholder="Ex.: 9/10"></div>
+                        <div><label for="pmCapurro">Capurro</label><input type="text" id="pmCapurro" placeholder="Ex.: 39s +2d"></div>
+                        <div><label for="pmEstatura">Comprimento (cm)</label><input type="number" id="pmEstatura" step="0.5" placeholder="49"></div>
+                    </div>
+
+                    <div class="grid-4 mt-2">
+                        <div><label for="pmPn">Peso ao Nascer (g)</label><input type="number" id="pmPn" placeholder="3760"></div>
+                        <div><label for="pmPc">PC (cm)</label><input type="number" id="pmPc" step="0.5" placeholder="36"></div>
+                        <div><label for="pmPt">PT (cm)</label><input type="number" id="pmPt" step="0.5" placeholder="35"></div>
+                        <div><label for="pmIgSemanas">IG (semanas)</label><input type="number" id="pmIgSemanas" step="0.5" min="22" max="44" placeholder="39"></div>
+                    </div>
+
+                    <div id="admIgPercentilBox" class="banner banner-info mt-2 hidden" style="font-size:0.8rem;">
+                        <span id="admIgPercentilText">--</span>
+                        <button type="button" class="btn-outline btn-sm" id="btnApplyIgClass">⚡ Aplicar na HD</button>
+                    </div>
+
+                    <div id="admWeightTodayRow" class="grid-2 mt-2">
+                        <div><label for="pmPesoHoje">Peso na Admissão / Hoje (g)</label><input type="number" id="pmPesoHoje" min="200" max="15000" placeholder="Ex.: 3660"></div>
+                        <div><label for="pmPerdaPesoAuto">% Variação de Peso (vs. PN)</label><input type="text" id="pmPerdaPesoAuto" class="readonly-calc" readonly placeholder="Calculado auto"></div>
+                    </div>
+
+                    <div class="mt-2" style="background:var(--bg-input);padding:10px 12px;border-radius:8px;border:1px solid var(--border-color);">
+                        <label style="margin-bottom:6px;">🦠 Fatores de Risco Maternos / Hipoglicemia / Sepse Precoce</label>
+                        <div class="checkbox-group" style="margin-top:0;">
+                            <label><input type="checkbox" id="pmMaeDiabetica"> Mãe Diabética (DM/DMG)</label>
+                            <label><input type="checkbox" id="pmRiscBr18"> Bolsa rota ≥ 18h</label>
+                            <label><input type="checkbox" id="pmRiscFebre"> Febre materna / Corio</label>
+                            <label><input type="checkbox" id="pmRiscEgb"> EGB+ sem profilaxia ≥ 4h</label>
+                            <label><input type="checkbox" id="pmRiscItu"> ITU não tratada</label>
+                        </div>
+                    </div>
+
+                    <!-- REANIMAÇÃO SALA DE PARTO (APGAR 5' < 7) -->
+                    <div id="admProtReanimacao" class="hidden mt-2" style="background:var(--danger-bg);padding:12px;border-radius:8px;border:1px solid rgba(239,68,68,0.35);">
+                        <strong style="font-size:0.85rem;">🚨 Apgar 5º min &lt; 7 — Registro de Reanimação em Sala de Parto</strong>
+                        <p class="muted" style="margin:4px 0 6px 0;font-size:0.76rem;">Avaliar janela &lt; 6h para critérios de Encefalopatia Hipóxico-Isquêmica / Hipotermia Terapêutica.</p>
+                        <div class="checkbox-group" style="margin-top:0;">
+                            <label><input type="checkbox" class="pm-reanim-check" value="VPP"> VPP</label>
+                            <label><input type="checkbox" class="pm-reanim-check" value="O2 suplementar"> O2</label>
+                            <label><input type="checkbox" class="pm-reanim-check" value="IOT"> IOT</label>
+                            <label><input type="checkbox" class="pm-reanim-check" value="Massagem cardíaca"> Massagem cardíaca</label>
+                            <label><input type="checkbox" class="pm-reanim-check" value="Adrenalina"> Adrenalina</label>
+                        </div>
+                    </div>
+
+                    <h3>Sorologias e Tipagem</h3>
+                    <div class="grid-2">
+                        <div style="display:flex;flex-direction:column;gap:10px;">
+                            <div>
+                                <label for="pmMaeTS">Tipo Sanguíneo Mãe</label>
+                                <select id="pmMaeTS"><option>O+</option><option>O-</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>Aguardando resultado</option><option>Desconhecido</option></select>
+                            </div>
+                            <div style="background:var(--bg-input);padding:12px;border-radius:8px;border:1px solid var(--border-color);">
+                                <label for="pmMaeVDRL">Mãe VDRL</label>
+                                <select id="pmMaeVDRL"><option value="NR">NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                <div id="pmMaeVdrlDet" class="grid-2 mt-2 hidden">
+                                    <div><label for="pmMaeVdrlTit">Titulação</label><input type="text" id="pmMaeVdrlTit" placeholder="1:8 ou Aguardando"></div>
+                                    <div><label for="pmMaeVdrlData">Data Exame</label><input type="date" id="pmMaeVdrlData"></div>
+                                </div>
+                            </div>
+                            <div style="background:var(--bg-input);padding:12px;border-radius:8px;border:1px solid var(--border-color);">
+                                <label for="pmMaeTR">Mãe Teste Rápido / Sorologias (STORCH)</label>
+                                <select id="pmMaeTR"><option value="NR">Todos NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                <div id="pmMaeTrChecks" class="hidden">
+                                    <div class="checkbox-group">
+                                        <label><input type="checkbox" id="pmMaeTrHiv"> HIV</label>
+                                        <label><input type="checkbox" id="pmMaeTrHepb"> Hep B</label>
+                                        <label><input type="checkbox" id="pmMaeTrSif"> Sífilis</label>
+                                        <label><input type="checkbox" id="pmMaeTrHepc"> Hep C</label>
+                                        <label><input type="checkbox" id="pmMaeTrToxo"> Toxoplasmose</label>
+                                        <label><input type="checkbox" id="pmMaeTrCmv"> CMV</label>
+                                        <label><input type="checkbox" id="pmMaeTrRubeola"> Rubéola</label>
+                                        <label><input type="checkbox" id="pmMaeTrHerpes"> Herpes (HSV)</label>
+                                        <label><input type="checkbox" id="pmMaeTrHtlv"> HTLV</label>
+                                        <label><input type="checkbox" id="pmMaeTrChagas"> Chagas</label>
+                                        <label><input type="checkbox" id="pmMaeTrOutros"> Outras</label>
+                                    </div>
+                                    <input type="text" id="pmMaeTrOutrosTexto" class="hidden mt-1" placeholder="Especificar outra sorologia/TR (ex: Zika, Chikungunya, Parvovírus B19...)">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="display:flex;flex-direction:column;gap:10px;">
+                            <div>
+                                <label for="pmRnTS">Tipo Sanguíneo RN</label>
+                                <select id="pmRnTS"><option>O+</option><option>O-</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>Em andamento</option><option>Aguardando resultado</option><option>Não realizado</option></select>
+                            </div>
+                            <div style="background:var(--bg-input);padding:12px;border-radius:8px;border:1px solid var(--border-color);">
+                                <label for="pmRnVDRL">RN VDRL</label>
+                                <select id="pmRnVDRL"><option value="NR">NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                <div id="pmRnVdrlDet" class="grid-2 mt-2 hidden">
+                                    <div><label for="pmRnVdrlTit">Titulação</label><input type="text" id="pmRnVdrlTit" placeholder="1:4 ou Aguardando"></div>
+                                    <div><label for="pmRnVdrlData">Data Exame</label><input type="date" id="pmRnVdrlData"></div>
+                                </div>
+                            </div>
+                            <div style="background:var(--bg-input);padding:12px;border-radius:8px;border:1px solid var(--border-color);">
+                                <label for="pmRnTR">RN Teste Rápido / Sorologias (STORCH)</label>
+                                <select id="pmRnTR"><option value="NR">Todos NR</option><option value="Reagente">Reagente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Não Realizado">Não Realizado</option></select>
+                                <div id="pmRnTrChecks" class="hidden">
+                                    <div class="checkbox-group">
+                                        <label><input type="checkbox" id="pmRnTrHiv"> HIV</label>
+                                        <label><input type="checkbox" id="pmRnTrHepb"> Hep B</label>
+                                        <label><input type="checkbox" id="pmRnTrSif"> Sífilis</label>
+                                        <label><input type="checkbox" id="pmRnTrHepc"> Hep C</label>
+                                        <label><input type="checkbox" id="pmRnTrToxo"> Toxoplasmose</label>
+                                        <label><input type="checkbox" id="pmRnTrCmv"> CMV</label>
+                                        <label><input type="checkbox" id="pmRnTrRubeola"> Rubéola</label>
+                                        <label><input type="checkbox" id="pmRnTrHerpes"> Herpes (HSV)</label>
+                                        <label><input type="checkbox" id="pmRnTrHtlv"> HTLV</label>
+                                        <label><input type="checkbox" id="pmRnTrChagas"> Chagas</label>
+                                        <label><input type="checkbox" id="pmRnTrOutros"> Outras</label>
+                                    </div>
+                                    <input type="text" id="pmRnTrOutrosTexto" class="hidden mt-1" placeholder="Especificar outra sorologia/TR do RN...">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- MÓDULO SÍFILIS MS NA ADMISSÃO -->
+                    <div id="admModuloSifilis" class="hidden mt-3" style="background:var(--info-bg);padding:14px;border-radius:10px;border:1px solid var(--border-color);">
+                        <h3 style="margin-top:0;border:none;">Manejo de Sífilis (Fluxograma MS)</h3>
+                        <div class="grid-2">
+                            <div>
+                                <label for="pmSifTratMae">Mãe tratada adequadamente na gestação?</label>
+                                <select id="pmSifTratMae">
+                                    <option value="NA">Não se aplica / Sem diagnóstico</option>
+                                    <option value="SIM">Sim, adequadamente tratada</option>
+                                    <option value="NAO">Não (ou tratamento inadequado)</option>
+                                    <option value="AGUARDANDO">Documentação incompleta / Aguardando comprovação</option>
+                                </select>
+                            </div>
+                            <div id="divAdmSifVdrlMaior" class="hidden">
+                                <label for="pmSifVdrlMaior">VDRL do RN ≥ 2 diluições MAIOR?</label>
+                                <select id="pmSifVdrlMaior"><option value="">Selecione...</option><option value="AGUARDANDO">Aguardando resultado do VDRL</option><option value="SIM">Sim</option><option value="NAO">Não</option></select>
+                            </div>
+                            <div id="divAdmSifExFisico" class="hidden">
+                                <label for="pmSifExFisico">Exame físico normal?</label>
+                                <select id="pmSifExFisico"><option value="">Selecione...</option><option value="AGUARDANDO">Aguardando reavaliação</option><option value="SIM">Sim</option><option value="NAO">Não</option></select>
+                            </div>
+                            <div id="divAdmSifVdrlNR" class="hidden">
+                                <label for="pmSifVdrlNR">VDRL do RN NÃO reagente?</label>
+                                <select id="pmSifVdrlNR"><option value="">Selecione...</option><option value="AGUARDANDO">Aguardando resultado do VDRL</option><option value="SIM">Sim (Não reagente)</option><option value="NAO">Não (Reagente)</option></select>
+                            </div>
+                        </div>
+                        <div id="divAdmSifExames" class="grid-2 mt-2 hidden">
+                            <div>
+                                <label for="pmSifTodosNormais">Ex. Físico, HEMO, Líquor e RX normais E VDRL NR?</label>
+                                <select id="pmSifTodosNormais">
+                                    <option value="AGUARDANDO">Aguardando resultados</option>
+                                    <option value="SIM">Sim, todos normais</option>
+                                    <option value="NAO">Não (alteração ou VDRL Reagente)</option>
+                                </select>
+                            </div>
+                            <div id="divAdmSifLiquorNormal" class="hidden">
+                                <label for="pmSifLiquorNormal">Líquor normal?</label>
+                                <select id="pmSifLiquorNormal"><option value="AGUARDANDO">Aguardando</option><option value="SIM">Sim</option><option value="NAO">Não</option></select>
+                            </div>
+                        </div>
+                        <div id="admResSifilis" class="banner banner-info mt-2 hidden" style="font-size:0.82rem;"></div>
+                    </div>
+
+                    <!-- PROTOCOLOS CONTEXTUAIS NA ADMISSÃO -->
+                    <div id="admProtHiv" class="hidden mt-3" style="background:var(--danger-bg);padding:12px;border-radius:10px;border:1px solid rgba(239,68,68,0.35);">
+                        <strong style="font-size:0.86rem;">🩸 Protocolo Exposição Perinatal ao HIV</strong>
+                        <p class="muted" style="margin:4px 0 8px 0;font-size:0.78rem;">Aleitamento materno contraindicado automaticamente na evolução e conduta.</p>
+                        <label for="pmHivTarv">Mãe realizou TARV adequada e CV &lt; 1.000 cópias/mL?</label>
+                        <select id="pmHivTarv">
+                            <option value="DESCONHECIDO">Desconhecido / Não realizada</option>
+                            <option value="SIM">Sim (baixo risco — AZT 28 dias)</option>
+                            <option value="NAO">Não / CV detectável (alto risco — esquema combinado)</option>
+                        </select>
+                    </div>
+
+                    <div id="admProtHepb" class="hidden mt-3" style="background:var(--warning-bg);padding:12px;border-radius:10px;border:1px solid rgba(245,158,11,0.35);">
+                        <strong style="font-size:0.86rem;">💉 Protocolo Exposição Perinatal à Hepatite B (HBsAg+)</strong>
+                        <div class="checkbox-group" style="margin-top:8px;">
+                            <label><input type="checkbox" id="pmHepbVacina"> Vacina Hep B aplicada (&lt;12h)</label>
+                            <label><input type="checkbox" id="pmHepbIghahb"> Imunoglobulina IGHAHB aplicada (&lt;12h)</label>
+                        </div>
+                    </div>
+
+                    <div id="admProtHemolise" class="hidden mt-3" style="background:var(--info-bg);padding:12px;border-radius:10px;border:1px solid var(--border-color);">
+                        <strong style="font-size:0.86rem;">🔬 Vigilância Hemolítica (Incompatibilidade ABO / Rh)</strong>
+                        <div class="grid-3 mt-2">
+                            <div>
+                                <label for="pmCoombsDireto">Coombs Direto (TD)</label>
+                                <select id="pmCoombsDireto"><option value="Pendente">Pendente</option><option value="Aguardando resultado">Aguardando resultado</option><option value="Negativo">Negativo</option><option value="Positivo">Positivo</option><option value="Não realizado">Não realizado</option></select>
+                            </div>
+                            <div><label for="pmReticulocitos">Reticulócitos (%)</label><input type="text" id="pmReticulocitos" placeholder="Ex.: 3.5% ou Aguardando"></div>
+                            <div id="pmAntiDWrap">
+                                <label for="pmAntiDMaterna">Anti-D Materna (Rh-)</label>
+                                <select id="pmAntiDMaterna"><option value="Pendente">Pendente (&lt;72h)</option><option value="Aplicada">Aplicada</option><option value="Não indicada">Não indicada</option><option value="Aguardando tipagem do RN">Aguardando tipagem do RN</option></select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="admProtHipoglicemia" class="hidden mt-3" style="background:var(--warning-bg);padding:12px;border-radius:10px;border:1px solid rgba(245,158,11,0.35);">
+                        <strong style="font-size:0.86rem;">🍬 Protocolo de Rastreio de Hipoglicemia Neonatal</strong>
+                        <div class="grid-2 mt-2">
+                            <div><label for="pmMenorDextro">Menor Dextro (mg/dL)</label><input type="number" id="pmMenorDextro" min="5" max="400" placeholder="Ex.: 56"></div>
+                            <div>
+                                <label for="pmDextroStatus">Controle Glicêmico</label>
+                                <select id="pmDextroStatus">
+                                    <option value="Em controle">Em controle seriado (1h/2h/3h/6h/12h/24h)</option>
+                                    <option value="Normalizado">Normalizado (≥ 45 mg/dL estável)</option>
+                                    <option value="Necessitou SG10%">Necessitou SG 10% / TIG</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <h3>Triagem Neonatal e Vacinas</h3>
+                    <div class="grid-3">
+                        <div><label for="pmCoracaozinho">Coraçãozinho</label><select id="pmCoracaozinho"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                        <div><label for="pmOrelhinha">Orelhinha</label><select id="pmOrelhinha"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                        <div><label for="pmOlhinho">Olhinho</label><select id="pmOlhinho"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                    </div>
+                    <div class="grid-3 mt-2">
+                        <div>
+                            <label for="pmLinguinha">Linguinha</label>
+                            <select id="pmLinguinha"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select>
+                        </div>
+                        <div><label for="pmPezinho">Pezinho</label><select id="pmPezinho"><option>Não Realizado</option><option>Coletado / Aguardando resultado</option><option>Realizado, sem alterações</option><option>Alterado</option></select></div>
+                        <div>
+                            <label for="pmVacinas">Vacinas (BCG e Hep B)</label>
+                            <select id="pmVacinas">
+                                <option>Realizados</option>
+                                <option>Não Realizados</option>
+                                <option>Apenas BCG realizada</option>
+                                <option>Apenas Hep B realizada</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="pmCoracaozinhoDetalhes" class="grid-3 mt-2 hidden" style="background:var(--bg-input);padding:10px;border-radius:8px;border:1px solid var(--border-color);">
+                        <div><label for="pmCoracaozinhoMsd">SatO2 MSD (%)</label><input type="number" id="pmCoracaozinhoMsd" min="50" max="100" placeholder="98"></div>
+                        <div><label for="pmCoracaozinhoMi">SatO2 MI (%)</label><input type="number" id="pmCoracaozinhoMi" min="50" max="100" placeholder="97"></div>
+                        <div><label for="pmCoracaozinhoCalc">Resultado Auto</label><input type="text" id="pmCoracaozinhoCalc" class="readonly-calc" readonly placeholder="Dif. <3% e ≥95%"></div>
+                    </div>
+                    <div id="pmLinguinhaDetalhes" class="grid-2 mt-2 hidden" style="background:var(--bg-input);padding:10px;border-radius:8px;border:1px solid var(--border-color);">
+                        <div>
+                            <label for="pmLinguinhaProc">Procedimento Linguinha</label>
+                            <select id="pmLinguinhaProc">
+                                <option value="Frenotomia realizada">Frenotomia realizada</option>
+                                <option value="Frenectomia realizada">Frenectomia realizada</option>
+                                <option value="Não realizado">Não realizado</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="pmLinguinhaProcData">Data do Procedimento</label>
+                            <input type="date" id="pmLinguinhaProcData">
+                        </div>
+                    </div>
+
+                    <h3>Hipótese Diagnóstica (HD)</h3>
+                    <div class="grid-3">
+                        <div>
+                            <label for="pmHdIdade">Idade Gestacional</label>
+                            <select id="pmHdIdade"><option value="RNT">RNT</option><option value="RNPT">RNPT</option><option value="RN PÓS-TERMO">RN PÓS-TERMO</option></select>
+                        </div>
+                        <div>
+                            <label for="pmHdPeso">Classificação Peso/IG</label>
+                            <select id="pmHdPeso"><option value="AIG">AIG</option><option value="PIG">PIG</option><option value="GIG">GIG</option></select>
+                        </div>
+                        <div>
+                            <label for="pmHdSexo">Sexo</label>
+                            <select id="pmHdSexo"><option value="FEMININO">Feminino</option><option value="MASCULINO">Masculino</option><option value="INDETERMINADO">Indeterminado</option></select>
+                        </div>
+                    </div>
+
+                    <div id="admAlertasBox" class="alerta-box mt-2 hidden"></div>
+
+                    <!-- SEÇÃO DA 1ª EVOLUÇÃO COMPLETA NA ADMISSÃO -->
+                    <div id="admissionInitialEvolutionSection">
+                        <h3>Sinais Vitais, Nutrição e Suporte na Admissão</h3>
+                        <div class="grid-4">
+                            <div><label for="pmFc">FC (bpm)</label><input type="text" id="pmFc" placeholder="140"></div>
+                            <div><label for="pmFr">FR (irpm)</label><input type="text" id="pmFr" placeholder="48"></div>
+                            <div><label for="pmTax">Tax (°C)</label><input type="text" id="pmTax" placeholder="36.6"></div>
+                            <div><label for="pmSat">SatO2 (%)</label><input type="text" id="pmSat" placeholder="98"></div>
+                        </div>
+
+                        <div class="grid-3 mt-2">
+                            <div>
+                                <label for="pmDieta">Dieta / Aleitamento</label>
+                                <select id="pmDieta">
+                                    <option value="">Selecione...</option>
+                                    <option value="Aleitamento materno exclusivo (AME) livre demanda">AME livre demanda</option>
+                                    <option value="Aleitamento materno + complemento (fórmula infantil)">AM + Complemento (fórmula)</option>
+                                    <option value="Fórmula infantil de partida (exclusiva)">Fórmula infantil exclusiva</option>
+                                    <option value="Fórmula infantil para prematuro">Fórmula para prematuro</option>
+                                    <option value="Dieta por SOG / SNE">Dieta por SOG / SNE</option>
+                                    <option value="Dieta zero (jejum / HV ou NPT)">Dieta zero (jejum / HV)</option>
+                                    <option value="OUTRO">Outro (especificar)</option>
+                                </select>
+                                <input type="text" id="pmDietaOutro" class="hidden mt-1" placeholder="Especifique a dieta...">
+                            </div>
+                            <div>
+                                <label for="pmDiurese">Diurese (descrição)</label>
+                                <select id="pmDiurese">
+                                    <option value="">Selecione...</option>
+                                    <option value="Presente (espontânea, clara)">Presente (espontânea, clara)</option>
+                                    <option value="Presente em fralda (adequada)">Presente em fralda (adequada)</option>
+                                    <option value="Diminuída / Oligúria">Diminuída / Oligúria</option>
+                                    <option value="Ausente até o momento">Ausente até o momento</option>
+                                    <option value="Sonda vesical de demora (SVD)">Sonda vesical de demora (SVD)</option>
+                                    <option value="OUTRO">Outro (especificar)</option>
+                                </select>
+                                <input type="text" id="pmDiureseOutro" class="hidden mt-1" placeholder="Descreva a diurese...">
+                            </div>
+                            <div>
+                                <label for="pmEvacuacoes">Evacuações</label>
+                                <select id="pmEvacuacoes">
+                                    <option value="">Selecione...</option>
+                                    <option value="Mecônio presente">Mecônio presente</option>
+                                    <option value="Fezes de transição presentes">Fezes de transição presentes</option>
+                                    <option value="Fezes amarelas/pastosas presentes">Fezes amarelas/pastosas</option>
+                                    <option value="Ausentes (ainda não evacuou)">Ausentes (não evacuou)</option>
+                                    <option value="Fezes líquidas / diarreia">Fezes líquidas / diarreia</option>
+                                    <option value="OUTRO">Outro (especificar)</option>
+                                </select>
+                                <input type="text" id="pmEvacuacoesOutro" class="hidden mt-1" placeholder="Descreva as evacuações...">
+                            </div>
+                        </div>
+                        <div class="grid-3 mt-2">
+                            <div><label for="pmDiureseMl">Diurese Volume (mL - opcional)</label><input type="number" id="pmDiureseMl" min="0" placeholder="Ex.: 150"></div>
+                            <div><label for="pmDiureseHoras">Período (h)</label><input type="number" id="pmDiureseHoras" value="24" min="1" max="48"></div>
+                            <div><label for="pmDiureseCalcDisplay">Débito Urinário (mL/kg/h)</label><input type="text" id="pmDiureseCalcDisplay" class="readonly-calc" readonly placeholder="Auto"></div>
+                        </div>
+
+                        <div class="grid-2 mt-2">
+                            <div>
+                                <label>Antibióticos Iniciais</label>
+                                <div id="admAtbListContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
+                                <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                                    <select id="admNewAtbName" style="flex:1;min-width:140px;">
+                                        <option value="">Selecione o ATB...</option>
+                                        <option value="Ampicilina">Ampicilina</option>
+                                        <option value="Gentamicina">Gentamicina</option>
+                                        <option value="Benzilpenicilina Cristalina">Penicilina Cristalina</option>
+                                        <option value="Benzilpenicilina Procaína">Penicilina Procaína</option>
+                                        <option value="Benzilpenicilina Benzatina">Penicilina Benzatina</option>
+                                        <option value="Oxacilina">Oxacilina</option>
+                                        <option value="Cefotaxima">Cefotaxima</option>
+                                        <option value="Cefepime">Cefepime</option>
+                                        <option value="Vancomicina">Vancomicina</option>
+                                        <option value="Meropenem">Meropenem</option>
+                                        <option value="Amicacina">Amicacina</option>
+                                        <option value="OUTRO">Outro ATB...</option>
+                                    </select>
+                                    <input type="number" id="admNewAtbDay" value="1" min="1" style="max-width:68px;" title="Dia">
+                                    <input type="number" id="admNewAtbTotal" placeholder="Dias" min="1" style="max-width:72px;" title="Duração">
+                                    <button type="button" class="btn-outline btn-sm" id="btnAdmAddAtb">+</button>
+                                </div>
+                                <input type="text" id="admNewAtbOutro" class="hidden mt-1" placeholder="Digite o nome do antibiótico...">
+                            </div>
+                            <div>
+                                <label>Dispositivos / Suporte</label>
+                                <div id="admDispListContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
+                                <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                                    <select id="admNewDispName" style="flex:1;min-width:140px;">
+                                        <option value="">Selecione o dispositivo...</option>
+                                        <option value="Acesso Venoso Periférico (AVP)">AVP</option>
+                                        <option value="Cateter Umbilical Venoso (CVU)">CVU</option>
+                                        <option value="Cateter Umbilical Arterial (CUA)">CUA</option>
+                                        <option value="PICC">PICC</option>
+                                        <option value="CPAP Nasal">CPAP Nasal</option>
+                                        <option value="Cateter Nasal O2">Cateter Nasal O2</option>
+                                        <option value="VM / Tubo Orotraqueal (TOT)">VM / TOT</option>
+                                        <option value="Sonda Orogástrica (SOG)">Sonda Orogástrica (SOG)</option>
+                                        <option value="Sonda Vesical (SVD)">Sonda Vesical (SVD)</option>
+                                        <option value="OUTRO">Outro dispositivo...</option>
+                                    </select>
+                                    <input type="number" id="admNewDispDay" value="1" min="1" style="max-width:68px;" title="Dia">
+                                    <button type="button" class="btn-outline btn-sm" id="btnAdmAddDisp">+</button>
+                                </div>
+                                <input type="text" id="admNewDispOutro" class="hidden mt-1" placeholder="Digite o dispositivo / suporte...">
+                            </div>
+                        </div>
+
+                        <div class="mt-3">
+                            <label>Exames Laboratoriais &amp; Complementares (resultados completos, parciais ou aguardando)</label>
+                            <div id="admLabsListContainer" style="display:flex;flex-direction:column;gap:6px;"></div>
+                            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                                <select id="admNewLabName" style="flex:1.4;min-width:165px;">
+                                    <option value="">Selecione o exame...</option>
+                                    <option value="Hemograma Completo">Hemograma Completo</option>
+                                    <option value="PCR (Proteína C Reativa)">PCR (Proteína C Reativa)</option>
+                                    <option value="Hemocultura (HMC)">Hemocultura (HMC)</option>
+                                    <option value="Bilirrubinas (BT/BD/BI)">Bilirrubinas (BT/BD/BI)</option>
+                                    <option value="Glicemia Capilar / Sérica">Glicemia Capilar / Sérica</option>
+                                    <option value="Gasometria (Venosa/Arterial)">Gasometria (Venosa/Arterial)</option>
+                                    <option value="Eletrólitos (Na/K/Ca/Mg)">Eletrólitos (Na/K/Ca/Mg)</option>
+                                    <option value="Função Renal (Ur/Cr)">Função Renal (Ur/Cr)</option>
+                                    <option value="Função Hepática (TGO/TGP)">Função Hepática (TGO/TGP)</option>
+                                    <option value="Coombs / Reticulócitos">Coombs / Reticulócitos</option>
+                                    <option value="Sorologias STORCH / VDRL">Sorologias STORCH / VDRL</option>
+                                    <option value="Líquor (LCR)">Líquor (LCR)</option>
+                                    <option value="RX Tórax / Ossos Longos / Abdome">RX Tórax / Ossos Longos / Abdome</option>
+                                    <option value="USG Transfontanela / Abdome / Renal">USG Transfontanela / Abdome / Renal</option>
+                                    <option value="Ecocardiograma">Ecocardiograma</option>
+                                    <option value="Urocultura / EAS">Urocultura / EAS</option>
+                                    <option value="OUTRO">Outro exame...</option>
+                                </select>
+                                <select id="admNewLabStatus" style="flex:1;min-width:155px;">
+                                    <option value="Aguardando resultado">Aguardando resultado</option>
+                                    <option value="Parcial (em andamento)">Parcial (em andamento)</option>
+                                    <option value="Solicitado / A coletar">Solicitado / A coletar</option>
+                                    <option value="Normal / Negativo">Normal / Negativo</option>
+                                    <option value="Alterado / Positivo">Alterado / Positivo</option>
+                                    <option value="Não realizado / Sem indicação">Não realizado / Sem indicação</option>
+                                </select>
+                                <input type="text" id="admNewLabResult" style="flex:1.4;min-width:165px;" placeholder="Resultado / obs. parcial (opcional)">
+                                <button type="button" class="btn-outline btn-sm" id="btnAdmAddLab">+</button>
+                            </div>
+                            <input type="text" id="admNewLabOutro" class="hidden mt-1" placeholder="Digite o nome do exame complementar...">
+                        </div>
+
+                        <h3>Textos Clínicos da Admissão (1ª Evolução)</h3>
+                        <div>
+                            <label for="pmTextoEvolucao">Evolução</label>
+                            <textarea id="pmTextoEvolucao"></textarea>
+                        </div>
+
+                        <div class="grid-2 mt-2">
+                            <div>
+                                <label for="pmModeloExame">Modelos de Exame Físico</label>
+                                <select id="pmModeloExame">
+                                    <option value="RNT">Padrão Normal (RNT)</option>
+                                    <option value="RNPT">Padrão Normal (RNPT)</option>
+                                    <option value="BRANCO">Em Branco (Digitar manualmente)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="quick-tags mt-2">
+                            <button type="button" class="tag" data-adm-tag="Icterícia Zona I">+ Icterícia Z1</button>
+                            <button type="button" class="tag" data-adm-tag="Icterícia Zona II-III">+ Icterícia Z2-3</button>
+                            <button type="button" class="tag" data-adm-tag="Sopro sistólico pancardíaco">+ Sopro</button>
+                            <button type="button" class="tag" data-adm-tag="Desconforto respiratório leve">+ Desconf. Resp.</button>
+                            <button type="button" class="tag" data-adm-tag="Coto umbilical com secreção">+ Coto Alterado</button>
+                        </div>
+                        <textarea id="pmExameFisico" style="min-height:190px;"></textarea>
+
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+                            <label for="pmConduta" style="margin:0;">Conduta</label>
+                            <select id="pmModeloConduta" style="width:auto;padding:4px 10px;font-size:0.8rem;">
+                                <option value="HABIL">Tempo Hábil</option>
+                                <option value="ALTA">Alta Hospitalar</option>
+                            </select>
+                        </div>
+                        <div id="admPreDischargeWarning" class="alerta-box mt-2 hidden"></div>
+                        <textarea id="pmConduta" class="mt-1" style="min-height:110px;"></textarea>
+                    </div>
+
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:20px;padding-top:16px;border-top:1px solid var(--border-color);">
+                        <button type="submit" class="btn-success" id="pmSubmitBtn">💾 Admitir Paciente e Salvar 1ª Evolução</button>
+                        <button type="button" class="btn-outline" id="btnAdmissionCancel">Cancelar</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- PREVIEW AO VIVO NA ADMISSÃO -->
+            <div id="admissionPreviewPanel" class="panel" style="position:sticky;top:16px;">
+                <h2>
+                    Documento Gerado (Admissão)
+                    <span style="display:flex;gap:6px;">
+                        <button type="button" class="btn-primary btn-sm" id="btnAdmCopyPreview">📋 Copiar</button>
+                        <button type="button" class="btn-outline btn-sm" id="btnAdmPrintPreview">🖨️ Imprimir</button>
+                    </span>
+                </h2>
+                <div id="admOutputPreview" class="report-text-box" style="min-height:260px;">Preencha os dados para visualizar o documento completo da admissão...</div>
+                <p class="muted mt-2" style="font-size:0.75rem;">
+                    Ao salvar, o paciente é admitido no grupo e sua 1ª evolução já fica registrada com seu nome, CRM/RQE ou matrícula, horário do servidor e peso inicial para comparação automática amanhã.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- VIEW 5: PÁGINA DEDICADA DE PERFIL PROFISSIONAL & CONTA -->
+    <section id="viewProfile" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="panel">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                    <button type="button" class="btn-outline btn-sm" id="btnProfileBack">← Voltar</button>
+                    <div>
+                        <h2 style="margin:0;">Meu Perfil Profissional e Conta</h2>
+                        <p class="muted" style="margin:2px 0 0 0;">Gerencie seu e-mail, telefone e senha. Nome, CRM, Matrícula e COREN permanecem bloqueados para integridade da auditoria.</p>
+                    </div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <span class="badge badge-primary" id="profRoleBadge">--</span>
+                    <span class="badge badge-muted" id="profDbBadge">Banco: --</span>
+                    <button type="button" class="btn-outline btn-sm" id="btnProfileOpenPlans">⭐ Plano: <span id="profPlanName">--</span></button>
+                </div>
+            </div>
+        </div>
+
+        <div class="profile-layout">
+            <div class="panel">
+                <h2 style="margin-bottom:8px;">Dados Cadastrais e Contato</h2>
+                <div class="banner banner-info" style="margin-bottom:14px;font-size:0.82rem;">
+                    <span>🔒 <strong>Campos imutáveis:</strong> Nome completo, CRM/UF, Matrícula e COREN/UF são travados no navegador e no servidor para preservar a autenticidade das evoluções assinadas.</span>
+                </div>
+
+                <form id="profileForm" style="display:flex;flex-direction:column;gap:12px;">
+                    <div>
+                        <label for="profName">Nome Completo 🔒 (bloqueado)</label>
+                        <input type="text" id="profName" class="locked-input" readonly disabled>
+                    </div>
+
+                    <div id="profDoctorFields" class="grid-3 hidden">
+                        <div>
+                            <label for="profCrm">CRM 🔒 (bloqueado)</label>
+                            <input type="text" id="profCrm" class="locked-input" readonly disabled>
+                        </div>
+                        <div>
+                            <label for="profCrmUf">UF 🔒</label>
+                            <select id="profCrmUf" class="locked-input" disabled></select>
+                        </div>
+                        <div>
+                            <label for="profRqe">RQE (editável)</label>
+                            <input type="text" id="profRqe" placeholder="Ex.: 9876 (Neonatologia)">
+                        </div>
+                    </div>
+
+                    <div id="profStudentFields" class="grid-2 hidden">
+                        <div>
+                            <label for="profMatricula">Número de Matrícula 🔒 (bloqueado)</label>
+                            <input type="text" id="profMatricula" class="locked-input" readonly disabled>
+                        </div>
+                        <div>
+                            <label for="profInstitution">Instituição / Faculdade (editável)</label>
+                            <input type="text" id="profInstitution" placeholder="Ex.: UFC / USP">
+                        </div>
+                    </div>
+
+                    <div id="profNurseFields" class="grid-2 hidden">
+                        <div>
+                            <label for="profCoren">COREN 🔒 (bloqueado)</label>
+                            <input type="text" id="profCoren" class="locked-input" readonly disabled>
+                        </div>
+                        <div>
+                            <label for="profCorenUf">UF 🔒</label>
+                            <select id="profCorenUf" class="locked-input" disabled></select>
+                        </div>
+                    </div>
+
+                    <div class="grid-2">
+                        <div>
+                            <label for="profEmail">E-mail (para login e notificações) *</label>
+                            <input type="email" id="profEmail" autocomplete="email" required placeholder="medico@hospital.com">
+                        </div>
+                        <div>
+                            <label for="profPhone">Telefone / WhatsApp *</label>
+                            <input type="tel" id="profPhone" autocomplete="tel" required placeholder="(85) 99999-9999">
+                        </div>
+                    </div>
+
+                    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px;">
+                        <button type="submit" class="btn-primary">💾 Salvar</button>
+                    </div>
+                </form>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:16px;">
+                <div class="panel">
+                    <h2 style="margin-bottom:8px;">Assinatura e Conta</h2>
+                    <div style="background:var(--bg-input);border:1px solid var(--border-color);border-radius:10px;padding:12px;">
+                        <div class="muted" style="font-size:0.76rem;font-weight:700;">CARIMBO NAS EVOLUÇÕES E AUDITORIA</div>
+                        <div id="profStampPreview" style="margin-top:6px;font-weight:700;font-size:0.9rem;">--</div>
+                    </div>
+                    <div class="muted mt-2" style="font-size:0.8rem;" id="profAccountMeta">Conta ativa</div>
+                    <div style="margin-top:12px;">
+                        <button type="button" class="btn-outline btn-sm" id="btnDownloadMyBackup" style="width:100%;">📥 Baixar Cópia de Backup (Meus Dados e Ações)</button>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h2 style="margin-bottom:8px;">Segurança &amp; Senha</h2>
+                    <p class="muted" style="margin:0 0 12px 0;font-size:0.82rem;">Sua senha atual permanece protegida. Solicite a troca apenas se desejar definir uma nova senha.</p>
+                    <button type="button" class="btn-outline" id="btnToggleProfilePassword" style="width:100%;">🔑 Alterar Senha</button>
+                    <form id="profilePasswordForm" class="hidden mt-3" style="display:flex;flex-direction:column;gap:10px;">
+                        <div>
+                            <label for="profCurrentPass">Senha Atual *</label>
+                            <input type="password" id="profCurrentPass" autocomplete="current-password" required placeholder="Digite sua senha atual">
+                        </div>
+                        <div>
+                            <label for="profNewPass">Nova Senha (mín. 6 caracteres) *</label>
+                            <input type="password" id="profNewPass" autocomplete="new-password" required minlength="6" placeholder="Nova senha">
+                        </div>
+                        <div>
+                            <label for="profConfirmPass">Confirmar Nova Senha *</label>
+                            <input type="password" id="profConfirmPass" autocomplete="new-password" required minlength="6" placeholder="Repita a nova senha">
+                        </div>
+                        <div style="display:flex;gap:8px;margin-top:4px;">
+                            <button type="submit" class="btn-primary" style="flex:1;">🔐 Atualizar Senha</button>
+                            <button type="button" class="btn-outline" id="btnCancelProfilePassword">Cancelar</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </section>
+
+<!-- MODAL: CRIAR GRUPO -->
+<dialog id="groupModal" class="modal-dialog" style="max-width:480px;">
+    <div class="modal-header">
+        <h3>Criar Novo Grupo / Setor</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="groupModal">✕</button>
+    </div>
+    <form id="newGroupForm">
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+                <label for="ngName">Nome do Grupo / Unidade *</label>
+                <input type="text" id="ngName" required placeholder="Ex.: Alojamento Conjunto - Ala B">
+            </div>
+            <div>
+                <label for="ngHospital">Hospital / Instituição</label>
+                <input type="text" id="ngHospital" placeholder="Ex.: Maternidade Escola">
+            </div>
+            <div class="grid-2">
+                <div>
+                    <label for="ngSector">Tipo de Setor</label>
+                    <select id="ngSector">
+                        <option value="alojamento_conjunto">Alojamento Conjunto</option>
+                        <option value="ucinco">UCINCo</option>
+                        <option value="utin">UTIN</option>
+                        <option value="pediatria">Enfermaria Pediátrica</option>
+                        <option value="outro">Outro</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="ngTimezone">Fuso Horário (regra do dia)</label>
+                    <select id="ngTimezone">
+                        <option value="America/Sao_Paulo">Brasília / SP / CE (BRT)</option>
+                        <option value="America/Manaus">Manaus (AMT)</option>
+                        <option value="America/Rio_Branco">Acre (ACT)</option>
+                        <option value="America/Noronha">Fernando de Noronha</option>
+                    </select>
+                </div>
+            </div>
+            <label class="checkbox-inline">
+                <input type="checkbox" id="ngRequireApproval">
+                <span>Exigir minha aprovação manual quando alguém clicar no link de convite</span>
+            </label>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn-outline" data-close-dialog="groupModal">Cancelar</button>
+            <button type="submit" class="btn-primary">Criar Grupo</button>
+        </div>
+    </form>
+</dialog>
+
+<!-- MODAL: ENTRAR VIA CONVITE -->
+<dialog id="joinInviteModal" class="modal-dialog" style="max-width:460px;">
+    <div class="modal-header">
+        <h3>Entrar em Grupo via Convite</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="joinInviteModal">✕</button>
+    </div>
+    <form id="joinInviteForm">
+        <div class="modal-body">
+            <label for="joinInviteInput">Cole o link completo ou o código do convite</label>
+            <input type="text" id="joinInviteInput" required placeholder="Ex.: http://localhost:3000/convite/abc123...">
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn-outline" data-close-dialog="joinInviteModal">Cancelar</button>
+            <button type="submit" class="btn-primary">Entrar no Grupo</button>
+        </div>
+    </form>
+</dialog>
+
+<!-- MODAL: CALCULADORAS NEONATAIS COMPLETAS -->
+<dialog id="calculatorsModal" class="modal-dialog" style="max-width:780px;">
+    <div class="modal-header">
+        <h3>Calculadoras Neonatais</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="calculatorsModal">✕</button>
+    </div>
+    <div class="modal-body">
+        <div class="tabs-bar">
+            <button type="button" class="tab-btn active" data-calc-tab="bhutani">☀️ Bhutani</button>
+            <button type="button" class="tab-btn" data-calc-tab="tig">💧 HV / TIG</button>
+            <button type="button" class="tab-btn" data-calc-tab="percentile">⚖️ IG × Peso</button>
+            <button type="button" class="tab-btn" data-calc-tab="silverman">🫁 Silverman</button>
+            <button type="button" class="tab-btn" data-calc-tab="drugs">💊 Doses Neo</button>
+            <button type="button" class="tab-btn" data-calc-tab="enteral">🍼 Enteral</button>
+        </div>
+
+        <div id="calcPaneBhutani" class="mt-3">
+            <div class="grid-3">
+                <div><label for="calcBhHv">Horas de Vida (h)</label><input type="number" id="calcBhHv" min="1" placeholder="36"></div>
+                <div><label for="calcBhBt">Bilirrubina Total (mg/dL)</label><input type="number" id="calcBhBt" step="0.1" min="0.1" placeholder="12.5"></div>
+                <div><label for="calcBhIg">Idade Gestacional (sem)</label><input type="number" id="calcBhIg" step="0.5" value="38"></div>
+            </div>
+            <label class="checkbox-inline mt-2">
+                <input type="checkbox" id="calcBhRisk"> Possui fator de risco de neurotoxicidade (ABO/Rh, G6PD, sepse, acidose, albumina &lt; 3,0)
+            </label>
+            <div style="margin-top:12px;display:flex;gap:8px;">
+                <button type="button" class="btn-primary btn-sm" id="btnCalcBhutani">Calcular Risco</button>
+            </div>
+            <div id="calcBhResult" class="banner banner-info mt-2 hidden"></div>
+        </div>
+
+        <div id="calcPaneTig" class="mt-3 hidden">
+            <div class="grid-3">
+                <div><label for="calcTigPeso">Peso (g)</label><input type="number" id="calcTigPeso" placeholder="3200"></div>
+                <div><label for="calcTigOferta">Oferta Hídrica (mL/kg/dia)</label><input type="number" id="calcTigOferta" value="80" step="5"></div>
+                <div><label for="calcTigVig">TIG / VIG (mg/kg/min)</label><input type="number" id="calcTigVig" value="4.5" step="0.5"></div>
+            </div>
+            <div class="grid-3 mt-2">
+                <div><label for="calcTigNa">Na (mEq/kg/dia)</label><input type="number" id="calcTigNa" value="0" step="0.5"></div>
+                <div><label for="calcTigK">K (mEq/kg/dia)</label><input type="number" id="calcTigK" value="0" step="0.5"></div>
+                <div><label for="calcTigCa">Ca (mEq/kg/dia)</label><input type="number" id="calcTigCa" value="0" step="0.5"></div>
+            </div>
+            <div style="margin-top:12px;display:flex;gap:8px;">
+                <button type="button" class="btn-primary btn-sm" id="btnCalcTig">Calcular Prescrição</button>
+                <button type="button" class="btn-outline btn-sm hidden" id="btnApplyTigToEvo">Inserir na Evolução</button>
+            </div>
+            <div id="calcTigResult" class="banner banner-info mt-2 hidden"></div>
+        </div>
+
+        <div id="calcPanePercentile" class="mt-3 hidden">
+            <div class="grid-4">
+                <div><label for="calcPercIg">IG ao Nascer (sem)</label><input type="number" id="calcPercIg" step="0.5" min="22" max="44" value="38"></div>
+                <div><label for="calcPercSexo">Sexo</label><select id="calcPercSexo"><option value="FEMININO">Feminino</option><option value="MASCULINO">Masculino</option></select></div>
+                <div><label for="calcPercPn">Peso Nascer (g)</label><input type="number" id="calcPercPn" placeholder="2800"></div>
+                <div><label for="calcPercPc">PC Nascer (cm)</label><input type="number" id="calcPercPc" step="0.5" placeholder="34"></div>
+            </div>
+            <div class="grid-2 mt-2">
+                <div><label for="calcPercDv">Dias de Vida (p/ IG Corrigida)</label><input type="number" id="calcPercDv" value="1" min="1"></div>
+                <div style="display:flex;align-items:flex-end;">
+                    <button type="button" class="btn-primary btn-sm" id="btnCalcPercentile">Classificar (Intergrowth/Fenton)</button>
+                </div>
+            </div>
+            <div id="calcPercResult" class="banner banner-info mt-2 hidden"></div>
+        </div>
+
+        <div id="calcPaneSilverman" class="mt-3 hidden">
+            <div class="grid-3">
+                <div><label for="calcSilBan">Batimento Asa Nasal</label><select id="calcSilBan"><option value="0">0 - Ausente</option><option value="1">1 - Mínimo</option><option value="2">2 - Intenso</option></select></div>
+                <div><label for="calcSilGemido">Gemido Expiratório</label><select id="calcSilGemido"><option value="0">0 - Ausente</option><option value="1">1 - Audível c/ esteto</option><option value="2">2 - Audível sem esteto</option></select></div>
+                <div><label for="calcSilEst">Retração Esternal</label><select id="calcSilEst"><option value="0">0 - Ausente</option><option value="1">1 - Discreta</option><option value="2">2 - Intensa</option></select></div>
+            </div>
+            <div class="grid-2 mt-2">
+                <div><label for="calcSilTir">Tiragem Intercostal</label><select id="calcSilTir"><option value="0">0 - Ausente</option><option value="1">1 - Discreta</option><option value="2">2 - Intensa</option></select></div>
+                <div><label for="calcSilBal">Balanço Toracoabdominal</label><select id="calcSilBal"><option value="0">0 - Sincrônico</option><option value="1">1 - Retração leve</option><option value="2">2 - Gangorra</option></select></div>
+            </div>
+            <div style="margin-top:12px;display:flex;gap:8px;">
+                <button type="button" class="btn-primary btn-sm" id="btnCalcSilverman">Calcular Boletim</button>
+                <button type="button" class="btn-outline btn-sm hidden" id="btnApplySilvermanToEvo">Inserir na Evolução</button>
+            </div>
+            <div id="calcSilResult" class="banner banner-info mt-2 hidden"></div>
+        </div>
+
+        <div id="calcPaneDrugs" class="mt-3 hidden">
+            <div class="grid-4">
+                <div><label for="calcDrugId">Medicação</label><select id="calcDrugId">
+                    <option value="ampicilina">Ampicilina (IV)</option>
+                    <option value="gentamicina">Gentamicina (IV)</option>
+                    <option value="oxacilina">Oxacilina (IV)</option>
+                    <option value="cefotaxima">Cefotaxima (IV)</option>
+                    <option value="cafeina_ataque">Cafeína — Ataque</option>
+                    <option value="cafeina_manut">Cafeína — Manutenção</option>
+                    <option value="fenobarbital_ataque">Fenobarbital — Ataque</option>
+                </select></div>
+                <div><label for="calcDrugPeso">Peso (g)</label><input type="number" id="calcDrugPeso" placeholder="3200"></div>
+                <div><label for="calcDrugDv">Dias de Vida</label><input type="number" id="calcDrugDv" value="1" min="1"></div>
+                <div><label for="calcDrugIg">IG (semanas)</label><input type="number" id="calcDrugIg" value="38" step="0.5"></div>
+            </div>
+            <div style="margin-top:12px;display:flex;gap:8px;">
+                <button type="button" class="btn-primary btn-sm" id="btnCalcDrug">Calcular Dose</button>
+            </div>
+            <div id="calcDrugResult" class="banner banner-info mt-2 hidden"></div>
+        </div>
+
+        <div id="calcPaneEnteral" class="mt-3 hidden">
+            <div class="grid-4">
+                <div><label for="calcEntPeso">Peso (g)</label><input type="number" id="calcEntPeso" placeholder="2200"></div>
+                <div><label for="calcEntVol">Volume / Mamada (mL)</label><input type="number" id="calcEntVol" placeholder="30"></div>
+                <div><label for="calcEntMamadas">Mamadas / Dia</label><input type="number" id="calcEntMamadas" value="8" min="1" max="12"></div>
+                <div>
+                    <label for="calcEntKcal">Densidade (kcal/100mL)</label>
+                    <select id="calcEntKcal">
+                        <option value="67">LM / Fórmula 1º Semestre (67 kcal)</option>
+                        <option value="80">Fórmula Prematuro / Aditivado (80 kcal)</option>
+                    </select>
+                </div>
+            </div>
+            <div style="margin-top:12px;display:flex;gap:8px;">
+                <button type="button" class="btn-primary btn-sm" id="btnCalcEnteral">Calcular Oferta</button>
+                <button type="button" class="btn-outline btn-sm hidden" id="btnApplyEnteralToEvo">Inserir na Dieta</button>
+            </div>
+            <div id="calcEntResult" class="banner banner-info mt-2 hidden"></div>
+        </div>
+    </div>
+</dialog>
+
+<!-- MODAL: PLANOS E MENSALIDADE -->
+<dialog id="plansModal" class="modal-dialog" style="max-width:820px;">
+    <div class="modal-header">
+        <h3>Planos e Assinatura (SaaS)</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="plansModal">✕</button>
+    </div>
+    <div class="modal-body">
+        <div id="plansSandboxBanner" class="banner banner-info" style="margin-bottom:14px;">
+            <span><strong>Modo Sandbox Local:</strong> você pode alternar entre os planos abaixo sem cobrança real para testar os limites de grupos/pacientes e a estrutura de assinatura.</span>
+        </div>
+        <div id="plansGrid" class="plans-grid"></div>
+    </div>
+</dialog>
+
+<!-- MODAL: EXCLUIR GRUPO (SOFT-DELETE LGPD) -->
+<dialog id="deleteGroupModal" class="modal-dialog" style="max-width:520px;">
+    <div class="modal-header">
+        <h3>Excluir Grupo / Enfermaria</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="deleteGroupModal">✕</button>
+    </div>
+    <form id="deleteGroupForm">
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+            <p style="margin:0;">
+                Você está prestes a excluir o grupo <strong id="delGroupNameDisplay">--</strong> da lista ativa da equipe.
+            </p>
+            <div class="banner banner-warning" style="font-size:0.84rem;line-height:1.5;">
+                <span>
+                    <strong>Conformidade LGPD e Auditoria Médica:</strong><br>
+                    • O grupo e todos os seus links de convite serão removidos da visualização ativa para você e demais membros.<br>
+                    • <strong>Nenhum dado clínico é apagado:</strong> todos os pacientes, evoluções e registros de auditoria permanecerão preservados no banco de dados e servidor conforme exige a LGPD e o prontuário médico.
+                </span>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn-outline" data-close-dialog="deleteGroupModal">Cancelar</button>
+            <button type="submit" class="btn-danger" id="btnConfirmDeleteGroup">🗑️ Confirmar Exclusão do Grupo</button>
+        </div>
+    </form>
+</dialog>
+
+<!-- MODAL: SAIR DO GRUPO -->
+<dialog id="leaveGroupModal" class="modal-dialog" style="max-width:480px;">
+    <div class="modal-header">
+        <h3>Sair do Grupo</h3>
+        <button type="button" class="btn-outline btn-sm" data-close-dialog="leaveGroupModal">✕</button>
+    </div>
+    <form id="leaveGroupForm">
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+            <p style="margin:0;">
+                Deseja realmente sair do grupo <strong id="leaveGroupNameDisplay">--</strong>?
+            </p>
+            <div class="banner banner-info" style="font-size:0.84rem;line-height:1.5;">
+                <span>
+                    Sua vaga na equipe (e eventual acesso Pro ilimitado) será liberada imediatamente para outro profissional, mantendo todo o histórico de evoluções já registradas preservado conforme LGPD.
+                </span>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn-outline" data-close-dialog="leaveGroupModal">Cancelar</button>
+            <button type="submit" class="btn-danger" id="btnConfirmLeaveGroup">🚪 Confirmar Saída</button>
+        </div>
+    </form>
+</dialog>
