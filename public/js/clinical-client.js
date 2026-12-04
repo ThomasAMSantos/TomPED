@@ -73,13 +73,14 @@ export function formatDateTimeBR(isoOrDate, timeZone = 'America/Sao_Paulo') {
     }
 }
 
-export function formatShortDateBR(dateString) {
-    if (!dateString) return '___';
-    const parts = String(dateString).split('-');
-    if (parts.length === 3) {
-        return `${parts[2]}/${parts[1]}/${parts[0].substring(2)}`;
+export function formatShortDateBR(dateValue) {
+    if (!dateValue) return '___';
+    const raw = dateValue instanceof Date ? dateValue.toISOString() : String(dateValue).trim();
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/);
+    if (match) {
+        return `${match[3]}/${match[2]}/${match[1].substring(2)}`;
     }
-    return dateString;
+    return raw;
 }
 
 export function calculateClientHV(dataNasc, horaNasc) {

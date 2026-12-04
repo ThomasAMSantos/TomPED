@@ -202,7 +202,10 @@ const SCHEMA_STATEMENTS = [
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS provider_payment_id TEXT`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS external_reference TEXT`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS payment_method TEXT`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_provider_payment ON subscriptions (provider_payment_id)`
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_provider_payment ON subscriptions (provider_payment_id)`,
+    `ALTER TABLE billing_checkouts ADD COLUMN IF NOT EXISTS billing_mode TEXT NOT NULL DEFAULT 'one_time'`,
+    `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS billing_mode TEXT NOT NULL DEFAULT 'one_time'`,
+    `CREATE INDEX IF NOT EXISTS idx_subscriptions_user_status_end ON subscriptions (user_id, status, current_period_end DESC)`
 ];
 
 module.exports = { SCHEMA_STATEMENTS };

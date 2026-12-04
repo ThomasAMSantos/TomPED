@@ -58,10 +58,11 @@ async function ensureSchema() {
             to_regclass('public.idx_users_email_hash') AS email_idx,
             to_regclass('public.activity_backups') AS backups_tbl,
             to_regclass('public.billing_checkouts') AS billing_tbl,
-            to_regclass('public.idx_subscriptions_provider_payment') AS sub_pay_idx`
+            to_regclass('public.idx_subscriptions_provider_payment') AS sub_pay_idx,
+            to_regclass('public.idx_subscriptions_user_status_end') AS sub_user_end_idx`
     );
     const row = check.rows[0] || {};
-    if (row.email_idx && row.backups_tbl && row.billing_tbl && row.sub_pay_idx) {
+    if (row.email_idx && row.backups_tbl && row.billing_tbl && row.sub_pay_idx && row.sub_user_end_idx) {
         state.schemaReady = true;
         return;
     }

@@ -6,14 +6,24 @@ const { getAllPlans, getPlan } = require('../plans');
 const { getActiveMembership, canManageGroup } = require('./groupRoutes');
 const { decryptText } = require('../cryptoStore');
 const { recordBackupSnapshot, sanitizeSnapshotUser } = require('../backupService');
+const { applyPlanTransitionInTx, syncExpiredSubscriptionForUser } = require('../planLifecycle');
 const {
     getPublicBaseUrl,
     getMercadoPagoConfig,
     verifyMercadoPagoWebhookSignature,
     createCheckoutPreference,
     fetchMercadoPagoPayment,
-    searchMercadoPagoPaymentsByExternalRef
+    searchMercadoPagoPaymentsByExternalRef,
+    refundMercadoPagoPayment,
+    createPreapprovalSubscription,
+    fetchPreapprovalSubscription,
+    searchPreapprovalsByExternalRef,
+    cancelPreapprovalSubscription,
+    fetchAuthorizedPayment
 } = require('../mercadoPago');
+
+const WITHDRAWAL_DAYS_CDC = 7;
+const WITHDRAWAL_MS_CDC = WITHDRAWAL_DAYS_CDC * 24 * 60 * 60 * 1000;
 
 function isBillingSandboxAllowed() {
     if (process.env.ALLOW_BILLING_SANDBOX === 'true') return true;
@@ -26,26 +36,98 @@ const router = express.Router();
 
 router.get('/billing/plans', requireAuth, async (req, res, next) => {
     try {
+        await syncExpiredSubscriptionForUser(req.user.id, req);
+        const userRes = await query('SELECT plan_tier, subscription_status FROM users WHERE id = $1 LIMIT 1', [req.user.id]);
+        const effectivePlanTier = userRes.rows[0]?.plan_tier || req.user.planTier || 'free';
+        const effectiveSubStatus = userRes.rows[0]?.subscription_status || req.user.subscriptionStatus || 'active';
+
         const ownedRes = await query('SELECT COUNT(*)::int AS total FROM groups WHERE owner_id = $1 AND deleted_at IS NULL', [req.user.id]);
         const subRes = await query(
-            'SELECT * FROM subscriptions WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1',
+            `SELECT *
+             FROM subscriptions
+             WHERE user_id = $1
+             ORDER BY (CASE WHEN status = 'active' THEN 0 ELSE 1 END), current_period_end DESC NULLS LAST, created_at DESC
+             LIMIT 1`,
+            [req.user.id]
+        );
+        const latestPaidRes = await query(
+            `SELECT id, plan_tier, price_cents, status, provider, provider_payment_id, provider_subscription_id,
+                    external_reference, payment_method, billing_mode, current_period_end, created_at
+             FROM subscriptions
+             WHERE user_id = $1
+               AND provider = 'mercadopago'
+               AND status = 'active'
+               AND price_cents > 0
+               AND created_at > NOW() - INTERVAL '7 days'
+               AND (provider_payment_id IS NOT NULL OR provider_subscription_id IS NOT NULL)
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [req.user.id]
+        );
+        const recurringRes = await query(
+            `SELECT id, plan_tier, provider_subscription_id, current_period_end, billing_mode, created_at
+             FROM subscriptions
+             WHERE user_id = $1
+               AND provider = 'mercadopago'
+               AND status = 'active'
+               AND billing_mode = 'recurring'
+               AND provider_subscription_id IS NOT NULL
+             ORDER BY current_period_end DESC NULLS LAST, created_at DESC
+             LIMIT 1`,
             [req.user.id]
         );
         const pendingRes = await query(
-            `SELECT id, plan_tier, expected_cents, status, preference_id, created_at
+            `SELECT id, plan_tier, billing_mode, expected_cents, status, preference_id, created_at
              FROM billing_checkouts
              WHERE user_id = $1 AND status = 'pending' AND created_at > NOW() - INTERVAL '24 hours'
              ORDER BY created_at DESC
              LIMIT 1`,
             [req.user.id]
         );
+
+        let refundableSubscription = null;
+        const latestPaid = latestPaidRes.rows[0];
+        if (latestPaid) {
+            const purchasedMs = new Date(latestPaid.created_at).getTime();
+            const deadlineMs = purchasedMs + WITHDRAWAL_MS_CDC;
+            const remainingMs = deadlineMs - Date.now();
+            if (remainingMs > 0) {
+                const subPlan = getPlan(latestPaid.plan_tier);
+                refundableSubscription = {
+                    subscriptionId: latestPaid.id,
+                    paymentId: latestPaid.provider_payment_id || null,
+                    preapprovalId: latestPaid.provider_subscription_id || null,
+                    planTier: latestPaid.plan_tier,
+                    planName: subPlan.name,
+                    priceCents: Number(latestPaid.price_cents || subPlan.priceCents),
+                    paymentMethod: latestPaid.payment_method || null,
+                    purchasedAt: latestPaid.created_at,
+                    refundDeadline: new Date(deadlineMs).toISOString(),
+                    daysRemaining: Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)))
+                };
+            }
+        }
+
+        const activeRec = recurringRes.rows[0] || null;
+        const activeRecurring = activeRec
+            ? {
+                subscriptionId: activeRec.id,
+                preapprovalId: activeRec.provider_subscription_id,
+                planTier: activeRec.plan_tier,
+                planName: getPlan(activeRec.plan_tier).name,
+                nextBillingAt: activeRec.current_period_end
+            }
+            : null;
+
         const mp = getMercadoPagoConfig();
         res.json({
             plans: getAllPlans(),
-            currentPlan: getPlan(req.user.planTier),
-            subscriptionStatus: req.user.subscriptionStatus,
+            currentPlan: getPlan(effectivePlanTier),
+            subscriptionStatus: effectiveSubStatus,
             subscription: subRes.rows[0] || null,
             pendingCheckout: pendingRes.rows[0] || null,
+            refundableSubscription,
+            activeRecurring,
             usage: {
                 ownedGroups: ownedRes.rows[0]?.total || 0
             },
@@ -64,27 +146,232 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
     }
 });
 
-async function applyPlanTransitionInTx(tx, { userId, planTier, subscriptionStatus = 'active' }) {
-    await tx.query(
-        'UPDATE users SET plan_tier = $1, subscription_status = $2, updated_at = NOW() WHERE id = $3',
-        [planTier, subscriptionStatus, userId]
-    );
-    await tx.query(
-        'UPDATE groups SET plan_tier = $1, updated_at = NOW() WHERE owner_id = $2',
-        [planTier, userId]
-    );
-    if (planTier !== 'pro') {
-        await tx.query(
-            `UPDATE group_memberships
-             SET pro_unlimited_access = FALSE
-             WHERE group_id IN (SELECT id FROM groups WHERE owner_id = $1)
-               AND pro_unlimited_access = TRUE`,
-            [userId]
+async function activateSubscriptionPeriodInTx(tx, {
+    checkout,
+    actorUser,
+    paymentId = null,
+    preapprovalId = null,
+    paymentMethod = null,
+    payerId = null,
+    paidCents = null,
+    billingMode = 'one_time',
+    req = null
+}) {
+    if (paymentId) {
+        const existingByPayment = await tx.query(
+            'SELECT id, plan_tier, current_period_end FROM subscriptions WHERE provider_payment_id = $1 LIMIT 1',
+            [paymentId]
         );
+        if (existingByPayment.rows.length > 0) {
+            if (checkout.status !== 'approved') {
+                await tx.query(
+                    `UPDATE billing_checkouts
+                     SET status = 'approved', provider_payment_id = $1, paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
+                     WHERE id = $2`,
+                    [paymentId, checkout.id]
+                );
+            }
+            return {
+                ok: true,
+                activated: true,
+                alreadyProcessed: true,
+                planTier: checkout.plan_tier,
+                plan: getPlan(checkout.plan_tier),
+                paymentStatus: 'approved',
+                paymentId,
+                preapprovalId: preapprovalId || null,
+                currentPeriodEnd: existingByPayment.rows[0].current_period_end
+            };
+        }
     }
+
+    // Se a assinatura recorrente (/preapproval) acabou de ativar o mês 1 e logo depois chega o webhook
+    // do primeiro pagamento autorizado sem provider_payment_id preenchido ainda, vinculamos o pagamento à linha sem duplicar +30 dias.
+    if (paymentId && preapprovalId) {
+        const attachInitialRes = await tx.query(
+            `SELECT id, current_period_end
+             FROM subscriptions
+             WHERE provider_subscription_id = $1
+               AND provider_payment_id IS NULL
+               AND status = 'active'
+               AND created_at > NOW() - INTERVAL '48 hours'
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [preapprovalId]
+        );
+        if (attachInitialRes.rows.length > 0) {
+            await tx.query(
+                `UPDATE subscriptions
+                 SET provider_payment_id = $1,
+                     payment_method = COALESCE($2, payment_method),
+                     updated_at = NOW()
+                 WHERE id = $3`,
+                [paymentId, paymentMethod, attachInitialRes.rows[0].id]
+            );
+            await tx.query(
+                `UPDATE billing_checkouts
+                 SET status = 'approved', provider_payment_id = $1, paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
+                 WHERE id = $2`,
+                [paymentId, checkout.id]
+            );
+            return {
+                ok: true,
+                activated: true,
+                alreadyProcessed: true,
+                planTier: checkout.plan_tier,
+                plan: getPlan(checkout.plan_tier),
+                paymentStatus: 'approved',
+                paymentId,
+                preapprovalId,
+                currentPeriodEnd: attachInitialRes.rows[0].current_period_end
+            };
+        }
+    }
+
+    if (preapprovalId && !paymentId) {
+        const existingPre = await tx.query(
+            `SELECT id, plan_tier, current_period_end
+             FROM subscriptions
+             WHERE provider_subscription_id = $1
+               AND status = 'active'
+               AND created_at > NOW() - INTERVAL '25 days'
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [preapprovalId]
+        );
+        if (existingPre.rows.length > 0) {
+            if (checkout.status !== 'approved') {
+                await tx.query(
+                    `UPDATE billing_checkouts
+                     SET status = 'approved', paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
+                     WHERE id = $1`,
+                    [checkout.id]
+                );
+            }
+            return {
+                ok: true,
+                activated: true,
+                alreadyProcessed: true,
+                planTier: checkout.plan_tier,
+                plan: getPlan(checkout.plan_tier),
+                paymentStatus: 'authorized',
+                preapprovalId,
+                currentPeriodEnd: existingPre.rows[0].current_period_end
+            };
+        }
+    }
+
+    const activePeriodRes = await tx.query(
+        `SELECT current_period_end
+         FROM subscriptions
+         WHERE user_id = $1 AND plan_tier = $2 AND status = 'active' AND current_period_end > NOW()
+         ORDER BY current_period_end DESC
+         LIMIT 1`,
+        [checkout.user_id, checkout.plan_tier]
+    );
+    const now = Date.now();
+    const existingEndMs = activePeriodRes.rows[0]?.current_period_end
+        ? new Date(activePeriodRes.rows[0].current_period_end).getTime()
+        : 0;
+    const baseMs = existingEndMs > now ? existingEndMs : now;
+    const periodEnd = new Date(baseMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    await tx.query(
+        `UPDATE billing_checkouts
+         SET status = 'approved',
+             provider_payment_id = COALESCE($1, provider_payment_id),
+             paid_at = COALESCE(paid_at, NOW()),
+             updated_at = NOW()
+         WHERE id = $2`,
+        [paymentId, checkout.id]
+    );
+    await applyPlanTransitionInTx(tx, {
+        userId: checkout.user_id,
+        planTier: checkout.plan_tier,
+        subscriptionStatus: 'active'
+    });
+    await tx.query(
+        `INSERT INTO subscriptions (
+            id, user_id, plan_tier, billing_cycle, price_cents, status,
+            provider, provider_customer_id, provider_subscription_id, provider_payment_id,
+            external_reference, payment_method, billing_mode, current_period_end
+         ) VALUES ($1, $2, $3, 'monthly', $4, 'active', 'mercadopago', $5, $6, $7, $8, $9, $10, $11)`,
+        [
+            crypto.randomUUID(),
+            checkout.user_id,
+            checkout.plan_tier,
+            checkout.expected_cents,
+            payerId,
+            preapprovalId,
+            paymentId,
+            checkout.id,
+            paymentMethod,
+            billingMode,
+            periodEnd
+        ]
+    );
+    await recordBackupSnapshot(tx, {
+        actor: { ...actorUser, planTier: checkout.plan_tier },
+        eventCategory: 'billing',
+        action: billingMode === 'recurring' ? 'RECURRING_SUBSCRIPTION_ACTIVATED' : 'PAYMENT_APPROVED',
+        entityType: 'subscription',
+        entityId: paymentId || preapprovalId || checkout.id,
+        snapshotData: {
+            provider: 'mercadopago',
+            billingMode,
+            checkoutId: checkout.id,
+            preferenceId: checkout.preference_id,
+            beforePlan: actorUser.planTier,
+            afterPlan: checkout.plan_tier,
+            paymentId,
+            preapprovalId,
+            amountCents: paidCents ?? checkout.expected_cents,
+            paymentMethod,
+            currentPeriodEnd: periodEnd
+        },
+        req
+    });
+
+    return {
+        ok: true,
+        activated: true,
+        alreadyProcessed: false,
+        planTier: checkout.plan_tier,
+        plan: getPlan(checkout.plan_tier),
+        paymentStatus: paymentId ? 'approved' : 'authorized',
+        paymentId,
+        preapprovalId,
+        currentPeriodEnd: periodEnd
+    };
 }
 
-async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, req = null }) {
+async function revertUserIfNoActivePeriodInTx(tx, { userId, planTier }) {
+    const remainingRes = await tx.query(
+        `SELECT plan_tier, current_period_end
+         FROM subscriptions
+         WHERE user_id = $1 AND status = 'active' AND (current_period_end IS NULL OR current_period_end > NOW())
+         ORDER BY current_period_end DESC NULLS FIRST
+         LIMIT 1`,
+        [userId]
+    );
+    if (remainingRes.rows.length > 0) {
+        const nextTier = remainingRes.rows[0].plan_tier;
+        await applyPlanTransitionInTx(tx, {
+            userId,
+            planTier: nextTier,
+            subscriptionStatus: 'active'
+        });
+        return nextTier;
+    }
+    await applyPlanTransitionInTx(tx, {
+        userId,
+        planTier: 'free',
+        subscriptionStatus: planTier ? 'canceled' : 'active'
+    });
+    return 'free';
+}
+
+async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, preapprovalIdHint = null, req = null }) {
     const mp = getMercadoPagoConfig();
     if (!mp.configured) {
         return {
@@ -98,7 +385,18 @@ async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, r
     const payment = await fetchMercadoPagoPayment({ accessToken: mp.accessToken, paymentId });
     const mpPaymentId = String(payment?.id || paymentId || '').trim();
     const mpStatus = String(payment?.status || '').toLowerCase();
-    const checkoutId = String(payment?.external_reference || payment?.metadata?.checkout_id || '').trim();
+    const preapprovalId = preapprovalIdHint || (payment?.metadata?.preapproval_id ? String(payment.metadata.preapproval_id) : null);
+    let checkoutId = String(payment?.external_reference || payment?.metadata?.checkout_id || '').trim();
+
+    if (!checkoutId && preapprovalId) {
+        const byPreRes = await query(
+            'SELECT id FROM billing_checkouts WHERE preference_id = $1 ORDER BY created_at DESC LIMIT 1',
+            [preapprovalId]
+        );
+        if (byPreRes.rows.length > 0) {
+            checkoutId = byPreRes.rows[0].id;
+        }
+    }
 
     if (!checkoutId) {
         return {
@@ -137,104 +435,17 @@ async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, r
         const payerId = payment?.payer?.id ? String(payment.payer.id) : null;
 
         if (mpStatus === 'approved') {
-            const existingSubRes = await tx.query(
-                'SELECT id, plan_tier, current_period_end FROM subscriptions WHERE provider_payment_id = $1 LIMIT 1',
-                [mpPaymentId]
-            );
-            if (existingSubRes.rows.length > 0) {
-                if (checkout.status !== 'approved') {
-                    await tx.query(
-                        `UPDATE billing_checkouts
-                         SET status = 'approved', provider_payment_id = $1, paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
-                         WHERE id = $2`,
-                        [mpPaymentId, checkout.id]
-                    );
-                }
-                return {
-                    ok: true,
-                    activated: true,
-                    alreadyProcessed: true,
-                    planTier: checkout.plan_tier,
-                    plan: getPlan(checkout.plan_tier),
-                    paymentStatus: mpStatus,
-                    paymentId: mpPaymentId,
-                    currentPeriodEnd: existingSubRes.rows[0].current_period_end
-                };
-            }
-
-            const activePeriodRes = await tx.query(
-                `SELECT current_period_end
-                 FROM subscriptions
-                 WHERE user_id = $1 AND plan_tier = $2 AND status = 'active' AND current_period_end > NOW()
-                 ORDER BY current_period_end DESC
-                 LIMIT 1`,
-                [checkout.user_id, checkout.plan_tier]
-            );
-            const now = Date.now();
-            const existingEndMs = activePeriodRes.rows[0]?.current_period_end
-                ? new Date(activePeriodRes.rows[0].current_period_end).getTime()
-                : 0;
-            const baseMs = existingEndMs > now ? existingEndMs : now;
-            const periodEnd = new Date(baseMs + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-            await tx.query(
-                `UPDATE billing_checkouts
-                 SET status = 'approved', provider_payment_id = $1, paid_at = NOW(), updated_at = NOW()
-                 WHERE id = $2`,
-                [mpPaymentId, checkout.id]
-            );
-            await applyPlanTransitionInTx(tx, {
-                userId: checkout.user_id,
-                planTier: checkout.plan_tier,
-                subscriptionStatus: 'active'
-            });
-            await tx.query(
-                `INSERT INTO subscriptions (
-                    id, user_id, plan_tier, billing_cycle, price_cents, status,
-                    provider, provider_customer_id, provider_payment_id, external_reference, payment_method, current_period_end
-                 ) VALUES ($1, $2, $3, 'monthly', $4, 'active', 'mercadopago', $5, $6, $7, $8, $9)`,
-                [
-                    crypto.randomUUID(),
-                    checkout.user_id,
-                    checkout.plan_tier,
-                    checkout.expected_cents,
-                    payerId,
-                    mpPaymentId,
-                    checkout.id,
-                    paymentMethod,
-                    periodEnd
-                ]
-            );
-            await recordBackupSnapshot(tx, {
-                actor: { ...actorUser, planTier: checkout.plan_tier },
-                eventCategory: 'billing',
-                action: 'PAYMENT_APPROVED',
-                entityType: 'subscription',
-                entityId: mpPaymentId,
-                snapshotData: {
-                    provider: 'mercadopago',
-                    checkoutId: checkout.id,
-                    preferenceId: checkout.preference_id,
-                    beforePlan: actorUser.planTier,
-                    afterPlan: checkout.plan_tier,
-                    paymentId: mpPaymentId,
-                    amountCents: paidCents,
-                    paymentMethod,
-                    currentPeriodEnd: periodEnd
-                },
+            return activateSubscriptionPeriodInTx(tx, {
+                checkout,
+                actorUser,
+                paymentId: mpPaymentId,
+                preapprovalId: preapprovalId || (checkout.billing_mode === 'recurring' ? checkout.preference_id : null),
+                paymentMethod,
+                payerId,
+                paidCents,
+                billingMode: checkout.billing_mode || 'one_time',
                 req
             });
-
-            return {
-                ok: true,
-                activated: true,
-                alreadyProcessed: false,
-                planTier: checkout.plan_tier,
-                plan: getPlan(checkout.plan_tier),
-                paymentStatus: mpStatus,
-                paymentId: mpPaymentId,
-                currentPeriodEnd: periodEnd
-            };
         }
 
         if (mpStatus === 'refunded' || mpStatus === 'charged_back') {
@@ -246,15 +457,9 @@ async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, r
                 `UPDATE subscriptions SET status = 'canceled', updated_at = NOW() WHERE provider_payment_id = $1`,
                 [mpPaymentId]
             );
-            if (actorUser.planTier === checkout.plan_tier) {
-                await applyPlanTransitionInTx(tx, {
-                    userId: checkout.user_id,
-                    planTier: 'free',
-                    subscriptionStatus: 'canceled'
-                });
-            }
+            const nextPlan = await revertUserIfNoActivePeriodInTx(tx, { userId: checkout.user_id, planTier: checkout.plan_tier });
             await recordBackupSnapshot(tx, {
-                actor: { ...actorUser, planTier: 'free' },
+                actor: { ...actorUser, planTier: nextPlan },
                 eventCategory: 'billing',
                 action: 'PAYMENT_REVERSED',
                 entityType: 'subscription',
@@ -264,7 +469,7 @@ async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, r
                     checkoutId: checkout.id,
                     paymentId: mpPaymentId,
                     mpStatus,
-                    revertedToPlan: 'free'
+                    revertedToPlan: nextPlan
                 },
                 req
             });
@@ -272,7 +477,7 @@ async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, r
                 ok: true,
                 activated: false,
                 reversed: true,
-                planTier: 'free',
+                planTier: nextPlan,
                 paymentStatus: mpStatus,
                 paymentId: mpPaymentId
             };
@@ -311,6 +516,122 @@ async function reconcileMercadoPagoPayment({ paymentId, expectedUserId = null, r
     });
 }
 
+async function reconcileMercadoPagoPreapproval({ preapprovalId, expectedUserId = null, req = null }) {
+    const mp = getMercadoPagoConfig();
+    if (!mp.configured) {
+        return {
+            ok: false,
+            statusCode: 503,
+            code: 'BILLING_GATEWAY_REQUIRED',
+            error: 'Gateway Mercado Pago não configurado no servidor.'
+        };
+    }
+
+    const pre = await fetchPreapprovalSubscription({ accessToken: mp.accessToken, preapprovalId });
+    const mpPreId = String(pre?.id || preapprovalId || '').trim();
+    const mpStatus = String(pre?.status || '').toLowerCase();
+    let checkoutId = String(pre?.external_reference || '').trim();
+
+    if (!checkoutId) {
+        const byPre = await query(
+            'SELECT id FROM billing_checkouts WHERE preference_id = $1 ORDER BY created_at DESC LIMIT 1',
+            [mpPreId]
+        );
+        if (byPre.rows.length > 0) checkoutId = byPre.rows[0].id;
+    }
+
+    if (!checkoutId) {
+        return { ok: false, statusCode: 404, error: 'Assinatura sem referência interna (external_reference).' };
+    }
+
+    return withTransaction(async (tx) => {
+        const chkRes = await tx.query('SELECT * FROM billing_checkouts WHERE id = $1 LIMIT 1', [checkoutId]);
+        if (chkRes.rows.length === 0) {
+            return { ok: false, statusCode: 404, error: 'Sessão de assinatura não encontrada.' };
+        }
+        const checkout = chkRes.rows[0];
+        if (expectedUserId && checkout.user_id !== expectedUserId) {
+            return { ok: false, statusCode: 403, error: 'Esta assinatura pertence a outra conta.' };
+        }
+
+        const userRes = await tx.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [checkout.user_id]);
+        if (userRes.rows.length === 0) {
+            return { ok: false, statusCode: 404, error: 'Usuário da assinatura não encontrado.' };
+        }
+        const actorUser = sanitizeUser(userRes.rows[0]);
+
+        const autoRec = pre?.auto_recurring || {};
+        const currency = String(autoRec.currency_id || checkout.currency_id || 'BRL').toUpperCase();
+        const amountCents = Math.round(Number(autoRec.transaction_amount || 0) * 100);
+        if (currency !== checkout.currency_id) {
+            return { ok: false, statusCode: 400, error: 'Moeda da assinatura divergente.' };
+        }
+        if (mpStatus === 'authorized' && amountCents < Number(checkout.expected_cents)) {
+            return { ok: false, statusCode: 400, error: 'Valor da assinatura inferior ao valor oficial do plano.' };
+        }
+
+        const payerId = pre?.payer_id ? String(pre.payer_id) : null;
+        if (mpStatus === 'authorized') {
+            return activateSubscriptionPeriodInTx(tx, {
+                checkout,
+                actorUser,
+                preapprovalId: mpPreId,
+                paymentMethod: pre?.payment_method_id || 'card_recurring',
+                payerId,
+                paidCents: amountCents,
+                billingMode: 'recurring',
+                req
+            });
+        }
+
+        if (mpStatus === 'cancelled') {
+            await tx.query(
+                `UPDATE subscriptions
+                 SET billing_mode = 'recurring_canceled', updated_at = NOW()
+                 WHERE provider_subscription_id = $1 AND status = 'active'`,
+                [mpPreId]
+            );
+            await tx.query(
+                `UPDATE billing_checkouts SET status = 'canceled', updated_at = NOW() WHERE id = $1 AND status = 'pending'`,
+                [checkout.id]
+            );
+            return {
+                ok: true,
+                activated: false,
+                cancelledRecurring: true,
+                paymentStatus: 'cancelled',
+                preapprovalId: mpPreId
+            };
+        }
+
+        return {
+            ok: true,
+            activated: false,
+            pending: true,
+            paymentStatus: mpStatus || 'pending',
+            preapprovalId: mpPreId
+        };
+    });
+}
+
+async function reconcileAuthorizedRecurringPayment({ authorizedPaymentId, req = null }) {
+    const mp = getMercadoPagoConfig();
+    if (!mp.configured) {
+        return { ok: false, statusCode: 503, error: 'Gateway Mercado Pago não configurado.' };
+    }
+    const authPay = await fetchAuthorizedPayment({ accessToken: mp.accessToken, authorizedPaymentId });
+    const preapprovalId = authPay?.preapproval_id ? String(authPay.preapproval_id).trim() : null;
+    const underlyingPaymentId = authPay?.payment?.id ? String(authPay.payment.id).trim() : null;
+    if (!underlyingPaymentId) {
+        return { ok: true, activated: false, pending: true, ignored: 'authorized_payment_without_payment_id' };
+    }
+    return reconcileMercadoPagoPayment({
+        paymentId: underlyingPaymentId,
+        preapprovalIdHint: preapprovalId,
+        req
+    });
+}
+
 router.post('/billing/checkout', requireAuth, async (req, res, next) => {
     try {
         const planTier = String(req.body.planTier || '').trim();
@@ -318,6 +639,8 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
             return res.status(400).json({ error: 'Plano inválido.' });
         }
 
+        const billingMode = req.body.billingMode === 'recurring' ? 'recurring' : 'one_time';
+        const payerEmail = req.body.payerEmail ? String(req.body.payerEmail).trim() : null;
         const plan = getPlan(planTier);
         const mp = getMercadoPagoConfig();
         const hasOtherGateway = Boolean(process.env.STRIPE_SECRET_KEY || process.env.ASAAS_API_KEY);
@@ -331,6 +654,57 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
         if (planTier !== 'free' && mp.configured) {
             const checkoutId = crypto.randomUUID();
             const baseUrl = getPublicBaseUrl(req);
+
+            if (billingMode === 'recurring') {
+                const pre = await createPreapprovalSubscription({
+                    accessToken: mp.accessToken,
+                    isSandbox: mp.isSandbox,
+                    user: req.user,
+                    plan,
+                    baseUrl,
+                    checkoutId,
+                    payerEmail
+                });
+
+                await withTransaction(async (tx) => {
+                    await tx.query(
+                        `INSERT INTO billing_checkouts (
+                            id, user_id, plan_tier, expected_cents, currency_id, provider, preference_id, status, billing_mode
+                         ) VALUES ($1, $2, $3, $4, 'BRL', 'mercadopago', $5, 'pending', 'recurring')`,
+                        [checkoutId, req.user.id, planTier, plan.priceCents, pre.preapprovalId]
+                    );
+                    await recordBackupSnapshot(tx, {
+                        actor: req.user,
+                        eventCategory: 'billing',
+                        action: 'RECURRING_CHECKOUT_CREATED',
+                        entityType: 'subscription',
+                        entityId: checkoutId,
+                        snapshotData: {
+                            provider: 'mercadopago',
+                            billingMode: 'recurring',
+                            checkoutId,
+                            preapprovalId: pre.preapprovalId,
+                            targetPlan: planTier,
+                            expectedCents: plan.priceCents,
+                            sandbox: mp.isSandbox
+                        },
+                        req
+                    });
+                });
+
+                return res.json({
+                    ok: true,
+                    mode: 'mercadopago',
+                    billingMode: 'recurring',
+                    sandbox: mp.isSandbox,
+                    checkoutId,
+                    preapprovalId: pre.preapprovalId,
+                    checkoutUrl: pre.checkoutUrl,
+                    plan,
+                    message: `Redirecionando para ativar a assinatura mensal automática do ${plan.name} no Mercado Pago...`
+                });
+            }
+
             const pref = await createCheckoutPreference({
                 accessToken: mp.accessToken,
                 isSandbox: mp.isSandbox,
@@ -343,8 +717,8 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
             await withTransaction(async (tx) => {
                 await tx.query(
                     `INSERT INTO billing_checkouts (
-                        id, user_id, plan_tier, expected_cents, currency_id, provider, preference_id, status
-                     ) VALUES ($1, $2, $3, $4, 'BRL', 'mercadopago', $5, 'pending')`,
+                        id, user_id, plan_tier, expected_cents, currency_id, provider, preference_id, status, billing_mode
+                     ) VALUES ($1, $2, $3, $4, 'BRL', 'mercadopago', $5, 'pending', 'one_time')`,
                     [checkoutId, req.user.id, planTier, plan.priceCents, pref.preferenceId]
                 );
                 await recordBackupSnapshot(tx, {
@@ -355,6 +729,7 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
                     entityId: checkoutId,
                     snapshotData: {
                         provider: 'mercadopago',
+                        billingMode: 'one_time',
                         checkoutId,
                         preferenceId: pref.preferenceId,
                         targetPlan: planTier,
@@ -368,6 +743,7 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
             return res.json({
                 ok: true,
                 mode: 'mercadopago',
+                billingMode: 'one_time',
                 sandbox: mp.isSandbox,
                 checkoutId,
                 preferenceId: pref.preferenceId,
@@ -446,16 +822,22 @@ router.post('/billing/confirm', requireAuth, async (req, res, next) => {
         }
 
         const rawPaymentId = String(req.body?.paymentId || req.body?.collectionId || '').trim();
+        const rawPreapprovalId = String(req.body?.preapprovalId || '').trim();
         const rawCheckoutId = String(req.body?.checkoutId || '').trim();
 
         if (rawPaymentId && !/^[a-zA-Z0-9_-]{1,64}$/.test(rawPaymentId)) {
             return res.status(400).json({ error: 'Identificador de pagamento inválido.' });
         }
+        if (rawPreapprovalId && !/^[a-zA-Z0-9_-]{1,80}$/.test(rawPreapprovalId)) {
+            return res.status(400).json({ error: 'Identificador de assinatura inválido.' });
+        }
 
         let targetPaymentId = rawPaymentId;
-        if (!targetPaymentId) {
+        let targetPreapprovalId = rawPreapprovalId;
+
+        if (!targetPaymentId && !targetPreapprovalId) {
             if (!rawCheckoutId) {
-                return res.status(400).json({ error: 'Informe paymentId ou checkoutId para confirmar o pagamento.' });
+                return res.status(400).json({ error: 'Informe paymentId, preapprovalId ou checkoutId para confirmar o pagamento.' });
             }
             const chkRes = await query(
                 'SELECT * FROM billing_checkouts WHERE id = $1 AND user_id = $2 LIMIT 1',
@@ -465,42 +847,66 @@ router.post('/billing/confirm', requireAuth, async (req, res, next) => {
                 return res.status(404).json({ error: 'Checkout não encontrado para esta conta.' });
             }
             const checkout = chkRes.rows[0];
-            if (checkout.status === 'approved' && checkout.provider_payment_id) {
+            if (checkout.status === 'approved' && (checkout.provider_payment_id || checkout.billing_mode === 'recurring')) {
                 return res.json({
                     ok: true,
                     activated: true,
                     alreadyProcessed: true,
                     planTier: checkout.plan_tier,
                     plan: getPlan(checkout.plan_tier),
-                    paymentStatus: 'approved',
-                    paymentId: checkout.provider_payment_id
+                    paymentStatus: checkout.billing_mode === 'recurring' ? 'authorized' : 'approved',
+                    paymentId: checkout.provider_payment_id || null,
+                    preapprovalId: checkout.billing_mode === 'recurring' ? checkout.preference_id : null
                 });
             }
-            if (checkout.provider_payment_id) {
-                targetPaymentId = checkout.provider_payment_id;
-            } else {
-                const matches = await searchMercadoPagoPaymentsByExternalRef({
-                    accessToken: mp.accessToken,
-                    externalReference: checkout.id
-                });
-                const chosen = matches.find((p) => String(p.status || '').toLowerCase() === 'approved') || matches[0];
-                if (!chosen?.id) {
-                    return res.json({
-                        ok: true,
-                        activated: false,
-                        pending: true,
-                        paymentStatus: 'pending'
+
+            if (checkout.billing_mode === 'recurring') {
+                if (checkout.preference_id) {
+                    targetPreapprovalId = checkout.preference_id;
+                } else {
+                    const preMatches = await searchPreapprovalsByExternalRef({
+                        accessToken: mp.accessToken,
+                        externalReference: checkout.id
                     });
+                    const chosenPre = preMatches.find((p) => String(p.status || '').toLowerCase() === 'authorized') || preMatches[0];
+                    if (chosenPre?.id) targetPreapprovalId = String(chosenPre.id);
                 }
-                targetPaymentId = String(chosen.id);
+            }
+
+            if (!targetPreapprovalId) {
+                if (checkout.provider_payment_id) {
+                    targetPaymentId = checkout.provider_payment_id;
+                } else {
+                    const matches = await searchMercadoPagoPaymentsByExternalRef({
+                        accessToken: mp.accessToken,
+                        externalReference: checkout.id
+                    });
+                    const chosen = matches.find((p) => String(p.status || '').toLowerCase() === 'approved') || matches[0];
+                    if (!chosen?.id) {
+                        return res.json({
+                            ok: true,
+                            activated: false,
+                            pending: true,
+                            paymentStatus: 'pending'
+                        });
+                    }
+                    targetPaymentId = String(chosen.id);
+                }
             }
         }
 
-        const result = await reconcileMercadoPagoPayment({
-            paymentId: targetPaymentId,
-            expectedUserId: req.user.id,
-            req
-        });
+        const result = targetPreapprovalId && !targetPaymentId
+            ? await reconcileMercadoPagoPreapproval({
+                preapprovalId: targetPreapprovalId,
+                expectedUserId: req.user.id,
+                req
+            })
+            : await reconcileMercadoPagoPayment({
+                paymentId: targetPaymentId,
+                expectedUserId: req.user.id,
+                req
+            });
+
         if (!result.ok) {
             return res.status(result.statusCode || 400).json({
                 error: result.error,
@@ -508,6 +914,233 @@ router.post('/billing/confirm', requireAuth, async (req, res, next) => {
             });
         }
         return res.json(result);
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * Direito de Arrependimento (Art. 49 do CDC - 7 dias corridos):
+ * Permite estorno integral direto pelo site para compras no Mercado Pago dentro de 7 dias.
+ */
+router.post('/billing/refund', requireAuth, async (req, res, next) => {
+    try {
+        const mp = getMercadoPagoConfig();
+        if (!mp.configured) {
+            return res.status(503).json({
+                error: 'Gateway Mercado Pago não configurado no servidor.',
+                code: 'BILLING_GATEWAY_REQUIRED'
+            });
+        }
+
+        const requestedSubId = req.body?.subscriptionId ? String(req.body.subscriptionId).trim() : null;
+        const subRes = requestedSubId
+            ? await query(
+                `SELECT * FROM subscriptions
+                 WHERE id = $1 AND user_id = $2 AND provider = 'mercadopago' AND status = 'active' AND price_cents > 0
+                 LIMIT 1`,
+                [requestedSubId, req.user.id]
+            )
+            : await query(
+                `SELECT * FROM subscriptions
+                 WHERE user_id = $1 AND provider = 'mercadopago' AND status = 'active' AND price_cents > 0
+                 ORDER BY created_at DESC
+                 LIMIT 1`,
+                [req.user.id]
+            );
+
+        if (subRes.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Nenhuma compra ativa elegível para estorno foi encontrada nesta conta.'
+            });
+        }
+
+        const sub = subRes.rows[0];
+        const purchasedMs = new Date(sub.created_at).getTime();
+        if (Date.now() - purchasedMs > WITHDRAWAL_MS_CDC) {
+            return res.status(403).json({
+                error: 'O prazo legal de 7 dias corridos para arrependimento (Art. 49 do CDC) já expirou para este pagamento.',
+                code: 'REFUND_WINDOW_EXPIRED'
+            });
+        }
+
+        let targetPaymentId = sub.provider_payment_id ? String(sub.provider_payment_id).trim() : null;
+        if (!targetPaymentId && sub.external_reference) {
+            const matches = await searchMercadoPagoPaymentsByExternalRef({
+                accessToken: mp.accessToken,
+                externalReference: sub.external_reference
+            });
+            const paidMatch = matches.find((p) => String(p.status || '').toLowerCase() === 'approved');
+            if (paidMatch?.id) targetPaymentId = String(paidMatch.id);
+        }
+
+        if (!targetPaymentId && !sub.provider_subscription_id) {
+            return res.status(400).json({
+                error: 'Pagamento sem identificador no Mercado Pago para estorno automático.'
+            });
+        }
+
+        let mpRefund = null;
+        if (targetPaymentId) {
+            mpRefund = await refundMercadoPagoPayment({
+                accessToken: mp.accessToken,
+                paymentId: targetPaymentId,
+                idempotencyKey: `refund-${sub.id}`
+            });
+        }
+
+        if (sub.provider_subscription_id) {
+            await cancelPreapprovalSubscription({
+                accessToken: mp.accessToken,
+                preapprovalId: sub.provider_subscription_id
+            });
+        }
+
+        const revertedPlanTier = await withTransaction(async (tx) => {
+            await tx.query(
+                `UPDATE subscriptions
+                 SET status = 'canceled',
+                     billing_mode = CASE WHEN billing_mode = 'recurring' THEN 'recurring_canceled' ELSE billing_mode END,
+                     provider_payment_id = COALESCE(provider_payment_id, $1),
+                     updated_at = NOW()
+                 WHERE id = $2`,
+                [targetPaymentId, sub.id]
+            );
+            if (sub.provider_subscription_id) {
+                await tx.query(
+                    `UPDATE subscriptions
+                     SET billing_mode = 'recurring_canceled', updated_at = NOW()
+                     WHERE user_id = $1
+                       AND provider_subscription_id = $2
+                       AND status = 'active'
+                       AND billing_mode = 'recurring'`,
+                    [req.user.id, sub.provider_subscription_id]
+                );
+            }
+            if (sub.external_reference) {
+                await tx.query(
+                    `UPDATE billing_checkouts
+                     SET status = 'canceled', provider_payment_id = COALESCE(provider_payment_id, $1), updated_at = NOW()
+                     WHERE id = $2`,
+                    [targetPaymentId, sub.external_reference]
+                );
+            } else if (targetPaymentId) {
+                await tx.query(
+                    `UPDATE billing_checkouts SET status = 'canceled', updated_at = NOW() WHERE provider_payment_id = $1`,
+                    [targetPaymentId]
+                );
+            }
+
+            const nextPlan = await revertUserIfNoActivePeriodInTx(tx, {
+                userId: req.user.id,
+                planTier: sub.plan_tier
+            });
+            await recordBackupSnapshot(tx, {
+                actor: { ...req.user, planTier: nextPlan },
+                eventCategory: 'billing',
+                action: 'PAYMENT_REFUNDED_CDC_7D',
+                entityType: 'subscription',
+                entityId: targetPaymentId || sub.provider_subscription_id || sub.id,
+                snapshotData: {
+                    provider: 'mercadopago',
+                    subscriptionId: sub.id,
+                    paymentId: targetPaymentId,
+                    preapprovalId: sub.provider_subscription_id || null,
+                    refundId: mpRefund?.id ? String(mpRefund.id) : null,
+                    refundStatus: mpRefund?.status || 'canceled',
+                    amountCents: sub.price_cents,
+                    revertedToPlan: nextPlan
+                },
+                req
+            });
+            return nextPlan;
+        });
+
+        return res.json({
+            ok: true,
+            refunded: true,
+            refundId: mpRefund?.id ? String(mpRefund.id) : null,
+            refundStatus: mpRefund?.status || 'approved',
+            paymentId: targetPaymentId,
+            planTier: revertedPlanTier,
+            plan: getPlan(revertedPlanTier),
+            message: mpRefund?.status === 'in_process'
+                ? 'Estorno solicitado ao Mercado Pago (em processamento pelo Banco/PIX) e assinatura cancelada.'
+                : 'Estorno integral processado pelo Mercado Pago (Direito de Arrependimento - Art. 49 do CDC) e plano revertido.'
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
+/**
+ * Cancela a renovação automática mensal no Mercado Pago (/preapproval),
+ * preservando os dias já pagos até current_period_end.
+ */
+router.post('/billing/cancel-recurring', requireAuth, async (req, res, next) => {
+    try {
+        const mp = getMercadoPagoConfig();
+        if (!mp.configured) {
+            return res.status(503).json({
+                error: 'Gateway Mercado Pago não configurado no servidor.',
+                code: 'BILLING_GATEWAY_REQUIRED'
+            });
+        }
+
+        const recRes = await query(
+            `SELECT id, plan_tier, provider_subscription_id, current_period_end
+             FROM subscriptions
+             WHERE user_id = $1
+               AND provider = 'mercadopago'
+               AND status = 'active'
+               AND billing_mode = 'recurring'
+               AND provider_subscription_id IS NOT NULL
+             ORDER BY current_period_end DESC NULLS LAST, created_at DESC
+             LIMIT 1`,
+            [req.user.id]
+        );
+        if (recRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Nenhuma renovação automática ativa encontrada.' });
+        }
+
+        const sub = recRes.rows[0];
+        await cancelPreapprovalSubscription({
+            accessToken: mp.accessToken,
+            preapprovalId: sub.provider_subscription_id
+        });
+
+        await withTransaction(async (tx) => {
+            await tx.query(
+                `UPDATE subscriptions
+                 SET billing_mode = 'recurring_canceled', updated_at = NOW()
+                 WHERE user_id = $1
+                   AND provider_subscription_id = $2
+                   AND status = 'active'
+                   AND billing_mode = 'recurring'`,
+                [req.user.id, sub.provider_subscription_id]
+            );
+            await recordBackupSnapshot(tx, {
+                actor: req.user,
+                eventCategory: 'billing',
+                action: 'RECURRING_SUBSCRIPTION_CANCELED',
+                entityType: 'subscription',
+                entityId: sub.provider_subscription_id,
+                snapshotData: {
+                    provider: 'mercadopago',
+                    subscriptionId: sub.id,
+                    preapprovalId: sub.provider_subscription_id,
+                    accessPreservedUntil: sub.current_period_end
+                },
+                req
+            });
+        });
+
+        return res.json({
+            ok: true,
+            cancelledRecurring: true,
+            accessUntil: sub.current_period_end,
+            message: 'Renovação automática cancelada. Seu acesso atual continua ativo até o fim do período já pago.'
+        });
     } catch (err) {
         next(err);
     }
@@ -522,7 +1155,10 @@ router.post('/billing/webhook', async (req, res, next) => {
             req.headers['x-signature']
             || topic === 'payment'
             || topic === 'merchant_order'
+            || topic === 'subscription_preapproval'
+            || topic === 'subscription_authorized_payment'
             || action.startsWith('payment.')
+            || action.startsWith('subscription_')
         );
 
         if (isMercadoPagoEvent) {
@@ -542,12 +1178,18 @@ router.post('/billing/webhook', async (req, res, next) => {
             if (!mp.configured) {
                 return res.status(503).json({ error: 'MERCADO_PAGO_ACCESS_TOKEN não configurado.' });
             }
-            const isPaymentNotification = topic === 'payment' || action.startsWith('payment.');
-            if (!isPaymentNotification || !dataId) {
+
+            let result;
+            if ((topic === 'payment' || action.startsWith('payment.')) && dataId) {
+                result = await reconcileMercadoPagoPayment({ paymentId: dataId, req });
+            } else if ((topic === 'subscription_preapproval' || action.startsWith('subscription_preapproval')) && dataId) {
+                result = await reconcileMercadoPagoPreapproval({ preapprovalId: dataId, req });
+            } else if ((topic === 'subscription_authorized_payment' || action.startsWith('subscription_authorized_payment')) && dataId) {
+                result = await reconcileAuthorizedRecurringPayment({ authorizedPaymentId: dataId, req });
+            } else {
                 return res.json({ received: true, ignored: topic || action || 'non_payment' });
             }
 
-            const result = await reconcileMercadoPagoPayment({ paymentId: dataId, req });
             if (!result.ok && result.statusCode >= 500) {
                 return res.status(result.statusCode).json({ error: result.error });
             }

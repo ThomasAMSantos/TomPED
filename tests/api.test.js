@@ -1746,3 +1746,465 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
         else process.env.ALLOW_BILLING_SANDBOX = prevSandbox;
     }
 });
+
+test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 25, recorrente (/preapproval), cancelamento e estorno CDC 7 dias', async () => {
+    const owner = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dra. Ciclo MP',
+        email: 'ciclo.mp@test.local',
+        phone: '(11) 98888-1111',
+        password: 'password123',
+        crm: '88111',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+    const member = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dr. Membro MP',
+        email: 'membro.mp@test.local',
+        phone: '(11) 98888-2222',
+        password: 'password123',
+        crm: '88112',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+    const adminVitalicio = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Admin 2099',
+        email: 'admin2099@test.local',
+        phone: '(11) 98888-3333',
+        password: 'password123',
+        crm: '88113',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+    const sublessManual = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Cortesia Manual',
+        email: 'cortesia@test.local',
+        phone: '(11) 98888-4444',
+        password: 'password123',
+        crm: '88114',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+    const refundUser = await registerAndActivate({
+        roleType: 'doctor',
+        name: 'Dra. Arrependimento CDC',
+        email: 'cdc7d@test.local',
+        phone: '(11) 98888-5555',
+        password: 'password123',
+        crm: '88115',
+        crmUf: 'SP',
+        lgpdAccepted: true
+    });
+
+    // Normalização de datas ISO no clinical-client (correção do bug 31T23:59:59.000Z/12/99)
+    const { formatShortDateBR } = await import('../public/js/clinical-client.js');
+    assert.equal(formatShortDateBR('2099-12-31T23:59:59.000Z'), '31/12/99');
+    assert.equal(formatShortDateBR(new Date('2099-12-31T23:59:59.000Z')), '31/12/99');
+    assert.equal(formatShortDateBR('2026-04-05'), '05/04/26');
+
+    const prevToken = process.env.MERCADO_PAGO_ACCESS_TOKEN;
+    const prevSecret = process.env.MERCADO_PAGO_WEBHOOK_SECRET;
+    const prevSandbox = process.env.ALLOW_BILLING_SANDBOX;
+
+    const paymentsDb = new Map();
+    const preapprovalsDb = new Map();
+    const authorizedPaymentsDb = new Map();
+    const refundCalls = [];
+    const cancelledPreapprovals = [];
+
+    try {
+        process.env.MERCADO_PAGO_ACCESS_TOKEN = 'TEST-mp-lifecycle-token';
+        process.env.MERCADO_PAGO_WEBHOOK_SECRET = 'mp-lifecycle-webhook-secret';
+        delete process.env.ALLOW_BILLING_SANDBOX;
+
+        setMercadoPagoTransportForTests(async ({ method, path, body }) => {
+            if (method === 'POST' && path === '/checkout/preferences') {
+                const prefId = `pref-lc-${paymentsDb.size + 1}-${Date.now()}`;
+                return {
+                    id: prefId,
+                    init_point: `https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=${prefId}`,
+                    sandbox_init_point: `https://sandbox.mercadopago.com.br/checkout/v1/redirect?pref_id=${prefId}`
+                };
+            }
+            if (method === 'POST' && path === '/preapproval') {
+                const preId = `pre-lc-${preapprovalsDb.size + 1}`;
+                const created = {
+                    id: preId,
+                    status: 'pending',
+                    external_reference: body.external_reference,
+                    reason: body.reason,
+                    auto_recurring: body.auto_recurring,
+                    init_point: `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_id=${preId}`
+                };
+                preapprovalsDb.set(preId, created);
+                return created;
+            }
+            if (method === 'GET' && path.startsWith('/preapproval/search')) {
+                const url = new URL(`https://api.mercadopago.com${path}`);
+                const ref = url.searchParams.get('external_reference');
+                return { results: [...preapprovalsDb.values()].filter((p) => p.external_reference === ref) };
+            }
+            if (method === 'GET' && path.startsWith('/preapproval/')) {
+                const preId = decodeURIComponent(path.replace('/preapproval/', ''));
+                const found = preapprovalsDb.get(preId);
+                if (!found) {
+                    const err = new Error('Preapproval não encontrado');
+                    err.statusCode = 404;
+                    throw err;
+                }
+                return found;
+            }
+            if (method === 'PUT' && path.startsWith('/preapproval/')) {
+                const preId = decodeURIComponent(path.replace('/preapproval/', ''));
+                const found = preapprovalsDb.get(preId);
+                if (!found) {
+                    const err = new Error('Preapproval não encontrado');
+                    err.statusCode = 404;
+                    throw err;
+                }
+                const updated = { ...found, ...body };
+                preapprovalsDb.set(preId, updated);
+                if (body?.status === 'cancelled') cancelledPreapprovals.push(preId);
+                return updated;
+            }
+            if (method === 'GET' && path.startsWith('/authorized_payments/')) {
+                const authId = decodeURIComponent(path.replace('/authorized_payments/', ''));
+                const found = authorizedPaymentsDb.get(authId);
+                if (!found) {
+                    const err = new Error('Authorized payment não encontrado');
+                    err.statusCode = 404;
+                    throw err;
+                }
+                return found;
+            }
+            if (method === 'GET' && path.startsWith('/v1/payments/search')) {
+                const url = new URL(`https://api.mercadopago.com${path}`);
+                const ref = url.searchParams.get('external_reference');
+                return { results: [...paymentsDb.values()].filter((p) => p.external_reference === ref) };
+            }
+            if (method === 'POST' && /^\/v1\/payments\/[^/]+\/refunds$/.test(path)) {
+                const pid = decodeURIComponent(path.split('/')[3]);
+                refundCalls.push(pid);
+                const existing = paymentsDb.get(pid);
+                if (existing) paymentsDb.set(pid, { ...existing, status: 'refunded' });
+                return { id: `ref-${pid}`, status: 'approved', payment_id: pid };
+            }
+            if (method === 'GET' && path.startsWith('/v1/payments/')) {
+                const pid = decodeURIComponent(path.replace('/v1/payments/', ''));
+                const found = paymentsDb.get(pid);
+                if (!found) {
+                    const err = new Error('Pagamento não encontrado');
+                    err.statusCode = 404;
+                    throw err;
+                }
+                return found;
+            }
+            throw new Error(`Unexpected MP transport call: ${method} ${path}`);
+        });
+
+        // --- (A) Compra avulsa + Renovação antecipada no dia 25 (+30 dias acumulativos = ~35 dias) ---
+        const chk1 = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { planTier: 'pro', billingMode: 'one_time' }
+        });
+        assert.equal(chk1.status, 200);
+        paymentsDb.set('300001', {
+            id: 300001,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 79.0,
+            external_reference: chk1.data.checkoutId,
+            payment_method_id: 'pix'
+        });
+        const conf1 = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { paymentId: '300001', checkoutId: chk1.data.checkoutId }
+        });
+        assert.equal(conf1.status, 200);
+        assert.equal(conf1.data.activated, true);
+        assert.equal(conf1.data.planTier, 'pro');
+
+        // Simular que passaram 25 dias (restam apenas 5 dias na assinatura atual)
+        await query(
+            `UPDATE subscriptions
+             SET current_period_end = NOW() + INTERVAL '5 days',
+                 created_at = NOW() - INTERVAL '25 days'
+             WHERE user_id = $1 AND provider_payment_id = '300001'`,
+            [owner.data.user.id]
+        );
+
+        const chk2 = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { planTier: 'pro', billingMode: 'one_time' }
+        });
+        assert.equal(chk2.status, 200);
+        paymentsDb.set('300002', {
+            id: 300002,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 79.0,
+            external_reference: chk2.data.checkoutId,
+            payment_method_id: 'pix'
+        });
+        const conf2 = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { paymentId: '300002', checkoutId: chk2.data.checkoutId }
+        });
+        assert.equal(conf2.status, 200);
+        assert.equal(conf2.data.activated, true);
+        const daysAfterEarlyRenew = (new Date(conf2.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+        assert.ok(daysAfterEarlyRenew > 34.5 && daysAfterEarlyRenew < 35.5, `Esperava ~35 dias acumulados, obteve ${daysAfterEarlyRenew.toFixed(2)}`);
+
+        // Owner cria grupo no plano Pro e adiciona member
+        const gRes = await reqJson('/api/groups', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { name: 'UTI Ciclo Vida', hospitalName: 'Hosp Ciclo', sectorType: 'utin' }
+        });
+        assert.equal(gRes.status, 201);
+        const groupId = gRes.data.group.id;
+        await query(
+            `INSERT INTO group_memberships (id, group_id, user_id, member_role, status)
+             VALUES ($1, $2, $3, 'doctor', 'active')`,
+            [crypto.randomUUID(), groupId, member.data.user.id]
+        );
+
+        // Prepara conta vitalícia (2099-12-31) e conta cortesia sem assinatura para garantir preservação
+        await query(`UPDATE users SET plan_tier = 'ward' WHERE id = $1`, [adminVitalicio.data.user.id]);
+        await query(
+            `INSERT INTO subscriptions (id, user_id, plan_tier, billing_cycle, price_cents, status, provider, current_period_end)
+             VALUES ($1, $2, 'ward', 'monthly', 29900, 'active', 'admin_seed', '2099-12-31T23:59:59.000Z')`,
+            [crypto.randomUUID(), adminVitalicio.data.user.id]
+        );
+        await query(`UPDATE users SET plan_tier = 'pro' WHERE id = $1`, [sublessManual.data.user.id]);
+
+        // --- (B) Expiração automática após 30 dias ---
+        await query(
+            `UPDATE subscriptions
+             SET current_period_end = NOW() - INTERVAL '2 hours'
+             WHERE user_id = $1`,
+            [owner.data.user.id]
+        );
+
+        // Quando o membro acessa o grupo, a expiração do dono já reflete imediatamente em planTier/limits
+        const memberGroups = await reqJson('/api/groups', { cookie: member.cookie });
+        assert.equal(memberGroups.status, 200);
+        const targetGroupMemberView = memberGroups.data.groups.find((g) => g.id === groupId);
+        assert.equal(targetGroupMemberView.planTier, 'free');
+        assert.equal(targetGroupMemberView.limits.id, 'free');
+
+        const ownerMeAfterExp = await reqJson('/api/auth/me', { cookie: owner.cookie });
+        assert.equal(ownerMeAfterExp.data.user.planTier, 'free');
+        const ownerSubRows = await query(
+            `SELECT status FROM subscriptions WHERE user_id = $1`,
+            [owner.data.user.id]
+        );
+        assert.ok(ownerSubRows.rows.every((r) => r.status === 'past_due'), 'Todas assinaturas vencidas devem ir para past_due');
+
+        // Contas vitalícias e cortesia manual permanecem intactas
+        const adminMe = await reqJson('/api/auth/me', { cookie: adminVitalicio.cookie });
+        assert.equal(adminMe.data.user.planTier, 'ward');
+        const manualMe = await reqJson('/api/auth/me', { cookie: sublessManual.cookie });
+        assert.equal(manualMe.data.user.planTier, 'pro');
+
+        // --- (C) Assinatura mensal recorrente (/preapproval), cobrança mês 1 sem duplicar e renovação mês 2 + cancelamento ---
+        const recCheckout = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { planTier: 'ward', billingMode: 'recurring' }
+        });
+        assert.equal(recCheckout.status, 200);
+        assert.equal(recCheckout.data.billingMode, 'recurring');
+        assert.ok(recCheckout.data.preapprovalId);
+        const preId = recCheckout.data.preapprovalId;
+
+        preapprovalsDb.set(preId, {
+            ...preapprovalsDb.get(preId),
+            status: 'authorized',
+            payment_method_id: 'credit_card',
+            payer_id: 998877
+        });
+
+        const recConfirm = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { preapprovalId: preId, checkoutId: recCheckout.data.checkoutId }
+        });
+        assert.equal(recConfirm.status, 200);
+        assert.equal(recConfirm.data.activated, true);
+        assert.equal(recConfirm.data.planTier, 'ward');
+        const initialPeriodEndMs = new Date(recConfirm.data.currentPeriodEnd).getTime();
+
+        const plansWhileRec = await reqJson('/api/billing/plans', { cookie: owner.cookie });
+        assert.equal(plansWhileRec.data.activeRecurring?.preapprovalId, preId);
+        assert.equal(plansWhileRec.data.activeRecurring?.planTier, 'ward');
+
+        // Mês 1: webhook subscription_authorized_payment vincula auth-pay-1 sem duplicar +30 dias
+        paymentsDb.set('300010', {
+            id: 300010,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 299.0,
+            payment_method_id: 'master',
+            metadata: { preapproval_id: preId, checkout_id: recCheckout.data.checkoutId }
+        });
+        authorizedPaymentsDb.set('auth-m1', {
+            id: 'auth-m1',
+            preapproval_id: preId,
+            payment: { id: 300010, status: 'approved' }
+        });
+        const tsNow = Math.floor(Date.now() / 1000);
+        const sigM1 = buildMpSignatureHeader({
+            dataId: 'auth-m1',
+            requestId: 'req-auth-m1',
+            tsSec: tsNow,
+            secret: process.env.MERCADO_PAGO_WEBHOOK_SECRET
+        });
+        const hookM1 = await reqJson('/api/billing/webhook?type=subscription_authorized_payment&data.id=auth-m1', {
+            method: 'POST',
+            headers: { 'x-signature': sigM1, 'x-request-id': 'req-auth-m1' },
+            body: { type: 'subscription_authorized_payment', data: { id: 'auth-m1' } }
+        });
+        assert.equal(hookM1.status, 200);
+        assert.equal(hookM1.data.alreadyProcessed, true);
+        assert.equal(new Date(hookM1.data.currentPeriodEnd).getTime(), initialPeriodEndMs);
+
+        // Mês 2 (30 dias depois): renovação automática soma +30 dias
+        await query(
+            `UPDATE subscriptions
+             SET created_at = NOW() - INTERVAL '30 days',
+                 current_period_end = NOW() + INTERVAL '2 days'
+             WHERE user_id = $1 AND provider_subscription_id = $2`,
+            [owner.data.user.id, preId]
+        );
+        paymentsDb.set('300011', {
+            id: 300011,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 299.0,
+            payment_method_id: 'master',
+            metadata: { preapproval_id: preId, checkout_id: recCheckout.data.checkoutId }
+        });
+        authorizedPaymentsDb.set('auth-m2', {
+            id: 'auth-m2',
+            preapproval_id: preId,
+            payment: { id: 300011, status: 'approved' }
+        });
+        const sigM2 = buildMpSignatureHeader({
+            dataId: 'auth-m2',
+            requestId: 'req-auth-m2',
+            tsSec: tsNow,
+            secret: process.env.MERCADO_PAGO_WEBHOOK_SECRET
+        });
+        const hookM2 = await reqJson('/api/billing/webhook?type=subscription_authorized_payment&data.id=auth-m2', {
+            method: 'POST',
+            headers: { 'x-signature': sigM2, 'x-request-id': 'req-auth-m2' },
+            body: { type: 'subscription_authorized_payment', data: { id: 'auth-m2' } }
+        });
+        assert.equal(hookM2.status, 200);
+        assert.equal(hookM2.data.activated, true);
+        assert.equal(hookM2.data.alreadyProcessed, false);
+        const daysAfterM2 = (new Date(hookM2.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+        assert.ok(daysAfterM2 > 31.5 && daysAfterM2 < 32.5, `Esperava ~32 dias após renovação mês 2, obteve ${daysAfterM2.toFixed(2)}`);
+
+        // Usuário cancela a renovação automática mantendo o acesso pago restante
+        const cancelRecRes = await reqJson('/api/billing/cancel-recurring', {
+            method: 'POST',
+            cookie: owner.cookie
+        });
+        assert.equal(cancelRecRes.status, 200);
+        assert.equal(cancelRecRes.data.cancelledRecurring, true);
+        assert.ok(cancelledPreapprovals.includes(preId));
+
+        const plansAfterCancelRec = await reqJson('/api/billing/plans', { cookie: owner.cookie });
+        assert.equal(plansAfterCancelRec.data.activeRecurring, null);
+        assert.equal(plansAfterCancelRec.data.currentPlan.id, 'ward');
+
+        // --- (D) Direito de Arrependimento (7 dias - Art. 49 do CDC) ---
+        const chkRef = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: refundUser.cookie,
+            body: { planTier: 'pro', billingMode: 'one_time' }
+        });
+        assert.equal(chkRef.status, 200);
+        paymentsDb.set('400001', {
+            id: 400001,
+            status: 'approved',
+            currency_id: 'BRL',
+            transaction_amount: 79.0,
+            external_reference: chkRef.data.checkoutId,
+            payment_method_id: 'pix'
+        });
+        const confRef = await reqJson('/api/billing/confirm', {
+            method: 'POST',
+            cookie: refundUser.cookie,
+            body: { paymentId: '400001', checkoutId: chkRef.data.checkoutId }
+        });
+        assert.equal(confRef.status, 200);
+        assert.equal(confRef.data.planTier, 'pro');
+
+        // Fora do prazo de 7 dias (> 7 dias) deve bloquear com 403 REFUND_WINDOW_EXPIRED
+        await query(
+            `UPDATE subscriptions SET created_at = NOW() - INTERVAL '8 days' WHERE user_id = $1 AND provider_payment_id = '400001'`,
+            [refundUser.data.user.id]
+        );
+        const plansOutOfWindow = await reqJson('/api/billing/plans', { cookie: refundUser.cookie });
+        assert.equal(plansOutOfWindow.data.refundableSubscription, null);
+
+        const expiredRefundAttempt = await reqJson('/api/billing/refund', {
+            method: 'POST',
+            cookie: refundUser.cookie,
+            body: {}
+        });
+        assert.equal(expiredRefundAttempt.status, 403);
+        assert.equal(expiredRefundAttempt.data.code, 'REFUND_WINDOW_EXPIRED');
+
+        // Dentro dos 7 dias (dia 2): /api/billing/plans exibe elegibilidade e POST /api/billing/refund estorna + reverte para Free
+        preapprovalsDb.set('pre-refund-7d', {
+            id: 'pre-refund-7d',
+            status: 'authorized',
+            external_reference: chkRef.data.checkoutId
+        });
+        await query(
+            `UPDATE subscriptions
+             SET created_at = NOW() - INTERVAL '2 days',
+                 billing_mode = 'recurring',
+                 provider_subscription_id = 'pre-refund-7d'
+             WHERE user_id = $1 AND provider_payment_id = '400001'`,
+            [refundUser.data.user.id]
+        );
+
+        const plansInWindow = await reqJson('/api/billing/plans', { cookie: refundUser.cookie });
+        assert.ok(plansInWindow.data.refundableSubscription);
+        assert.equal(plansInWindow.data.refundableSubscription.paymentId, '400001');
+
+        const refundOk = await reqJson('/api/billing/refund', {
+            method: 'POST',
+            cookie: refundUser.cookie,
+            body: { subscriptionId: plansInWindow.data.refundableSubscription.subscriptionId }
+        });
+        assert.equal(refundOk.status, 200);
+        assert.equal(refundOk.data.refunded, true);
+        assert.equal(refundOk.data.planTier, 'free');
+        assert.ok(refundCalls.includes('400001'));
+        assert.ok(cancelledPreapprovals.includes('pre-refund-7d'));
+
+        const meAfterRefund = await reqJson('/api/auth/me', { cookie: refundUser.cookie });
+        assert.equal(meAfterRefund.data.user.planTier, 'free');
+    } finally {
+        setMercadoPagoTransportForTests(null);
+        if (prevToken === undefined) delete process.env.MERCADO_PAGO_ACCESS_TOKEN;
+        else process.env.MERCADO_PAGO_ACCESS_TOKEN = prevToken;
+        if (prevSecret === undefined) delete process.env.MERCADO_PAGO_WEBHOOK_SECRET;
+        else process.env.MERCADO_PAGO_WEBHOOK_SECRET = prevSecret;
+        if (prevSandbox === undefined) delete process.env.ALLOW_BILLING_SANDBOX;
+        else process.env.ALLOW_BILLING_SANDBOX = prevSandbox;
+    }
+});

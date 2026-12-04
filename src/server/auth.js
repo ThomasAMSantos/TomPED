@@ -264,6 +264,14 @@ async function loadCurrentUser(req) {
     if (decoded.tv !== undefined && Number(row.token_version || 1) !== Number(decoded.tv)) {
         return null;
     }
+    if (row.plan_tier && row.plan_tier !== 'free') {
+        const { syncExpiredSubscriptionForUser } = require('./planLifecycle');
+        const sync = await syncExpiredSubscriptionForUser(row.id, req);
+        if (sync.expired) {
+            row.plan_tier = 'free';
+            row.subscription_status = 'active';
+        }
+    }
     return sanitizeUser(row);
 }
 

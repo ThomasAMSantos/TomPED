@@ -172,7 +172,16 @@ router.post('/login', async (req, res, next) => {
             return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
         }
 
-        const user = sanitizeUser(rows[0]);
+        const userRow = rows[0];
+        if (userRow.plan_tier && userRow.plan_tier !== 'free') {
+            const { syncExpiredSubscriptionForUser } = require('../planLifecycle');
+            const sync = await syncExpiredSubscriptionForUser(userRow.id, req);
+            if (sync.expired) {
+                userRow.plan_tier = 'free';
+                userRow.subscription_status = 'active';
+            }
+        }
+        const user = sanitizeUser(userRow);
         await recordBackupSnapshot({ query }, {
             actor: user,
             eventCategory: 'auth',

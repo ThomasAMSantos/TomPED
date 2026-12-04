@@ -6,6 +6,7 @@ const { getPlan, hasReachedLimit, getEffectiveMemberClinicalLimits } = require('
 const { safeTimezone } = require('../clinical');
 const { decryptText } = require('../cryptoStore');
 const { recordBackupSnapshot } = require('../backupService');
+const { syncExpiredSubscriptionForUser } = require('../planLifecycle');
 
 const router = express.Router();
 
@@ -47,7 +48,15 @@ async function getActiveMembership(groupId, userId) {
          LIMIT 1`,
         [groupId, userId]
     );
-    return rows[0] || null;
+    const membership = rows[0] || null;
+    if (membership && membership.plan_tier && membership.plan_tier !== 'free' && membership.owner_id) {
+        const sync = await syncExpiredSubscriptionForUser(membership.owner_id);
+        if (sync.expired) {
+            membership.plan_tier = 'free';
+            membership.pro_unlimited_access = false;
+        }
+    }
+    return membership;
 }
 
 function canManageGroup(membership, user) {
@@ -72,32 +81,42 @@ router.get('/groups', requireAuth, async (req, res, next) => {
             [req.user.id]
         );
 
-        const groups = rows.map((r) => ({
-            id: r.id,
-            name: r.name,
-            hospitalName: r.hospital_name,
-            sectorType: r.sector_type,
-            ownerId: r.owner_id,
-            ownerName: decryptText(r.owner_name),
-            ownerCredentials: formatActorCredentials({
-                roleType: 'doctor',
-                crm: decryptText(r.owner_crm),
-                crmUf: r.owner_crm_uf,
-                rqe: decryptText(r.owner_rqe)
-            }),
-            timezone: r.timezone,
-            planTier: r.plan_tier,
-            requireInviteApproval: r.require_invite_approval,
-            memberRole: r.member_role,
-            isOwner: r.owner_id === req.user.id,
-            membershipStatus: r.membership_status,
-            joinedAt: r.joined_at,
-            activePatientsCount: r.active_patients_count,
-            membersCount: r.members_count,
-            pendingMembersCount: r.pending_members_count,
-            pendingReviewsCount: r.pending_reviews_count,
-            limits: getPlan(r.plan_tier)
-        }));
+        const paidOwners = [...new Set(rows.filter((r) => r.plan_tier && r.plan_tier !== 'free').map((r) => r.owner_id))];
+        const expiredOwners = new Set();
+        for (const ownerId of paidOwners) {
+            const sync = await syncExpiredSubscriptionForUser(ownerId, req);
+            if (sync.expired) expiredOwners.add(ownerId);
+        }
+
+        const groups = rows.map((r) => {
+            const effectivePlanTier = expiredOwners.has(r.owner_id) ? 'free' : r.plan_tier;
+            return {
+                id: r.id,
+                name: r.name,
+                hospitalName: r.hospital_name,
+                sectorType: r.sector_type,
+                ownerId: r.owner_id,
+                ownerName: decryptText(r.owner_name),
+                ownerCredentials: formatActorCredentials({
+                    roleType: 'doctor',
+                    crm: decryptText(r.owner_crm),
+                    crmUf: r.owner_crm_uf,
+                    rqe: decryptText(r.owner_rqe)
+                }),
+                timezone: r.timezone,
+                planTier: effectivePlanTier,
+                requireInviteApproval: r.require_invite_approval,
+                memberRole: r.member_role,
+                isOwner: r.owner_id === req.user.id,
+                membershipStatus: r.membership_status,
+                joinedAt: r.joined_at,
+                activePatientsCount: r.active_patients_count,
+                membersCount: r.members_count,
+                pendingMembersCount: r.pending_members_count,
+                pendingReviewsCount: r.pending_reviews_count,
+                limits: getPlan(effectivePlanTier)
+            };
+        });
 
         res.json({ groups });
     } catch (err) {

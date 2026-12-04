@@ -52,13 +52,14 @@ function formatDateTimeBR(date, timeZone = 'America/Sao_Paulo') {
     return `${pad(parts.day)}/${pad(parts.month)}/${parts.year} ${pad(parts.hour)}:${pad(parts.minute)}`;
 }
 
-function formatShortDateBR(dateString) {
-    if (!dateString) return '___';
-    const parts = String(dateString).split('-');
-    if (parts.length === 3) {
-        return `${parts[2]}/${parts[1]}/${parts[0].substring(2)}`;
+function formatShortDateBR(dateValue) {
+    if (!dateValue) return '___';
+    const raw = dateValue instanceof Date ? dateValue.toISOString() : String(dateValue).trim();
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/);
+    if (match) {
+        return `${match[3]}/${match[2]}/${match[1].substring(2)}`;
     }
-    return dateString;
+    return raw;
 }
 
 function wallClockToMinutes(dateStr, timeStr) {

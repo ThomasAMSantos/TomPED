@@ -204,6 +204,8 @@ function createApp() {
     app.use(/^\/api\/groups\/[^/]+\/audit-export$/, exportLimiter);
     app.use('/api/billing/checkout', billingLimiter);
     app.use('/api/billing/confirm', billingLimiter);
+    app.use('/api/billing/refund', billingLimiter);
+    app.use('/api/billing/cancel-recurring', billingLimiter);
     app.use('/api/clinical', clinicalLimiter);
 
     const frontend = resolveFrontendPaths();

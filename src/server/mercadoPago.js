@@ -53,7 +53,7 @@ function setMercadoPagoTransportForTests(fn) {
     testMercadoPagoTransport = typeof fn === 'function' ? fn : null;
 }
 
-async function mpRequest(method, endpointPath, { accessToken, body = null, idempotencyKey = null } = {}) {
+async function mpRequest(method, endpointPath, { accessToken, body = null, idempotencyKey = null, extraHeaders = {} } = {}) {
     if (!accessToken) {
         const err = new Error('Gateway Mercado Pago não configurado no servidor (MERCADO_PAGO_ACCESS_TOKEN).');
         err.statusCode = 503;
@@ -63,12 +63,13 @@ async function mpRequest(method, endpointPath, { accessToken, body = null, idemp
     }
 
     if (testMercadoPagoTransport) {
-        return testMercadoPagoTransport({ method, path: endpointPath, accessToken, body, idempotencyKey });
+        return testMercadoPagoTransport({ method, path: endpointPath, accessToken, body, idempotencyKey, extraHeaders });
     }
 
     const headers = {
         Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/json'
+        Accept: 'application/json',
+        ...extraHeaders
     };
     if (body !== null) {
         headers['Content-Type'] = 'application/json';
@@ -271,6 +272,132 @@ async function searchMercadoPagoPaymentsByExternalRef({ accessToken, externalRef
     return Array.isArray(data?.results) ? data.results : [];
 }
 
+/**
+ * Solicita estorno integral oficial no Mercado Pago (Art. 49 do CDC - 7 dias).
+ */
+async function refundMercadoPagoPayment({ accessToken, paymentId, idempotencyKey }) {
+    const cleanId = String(paymentId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId)) {
+        const err = new Error('Identificador de pagamento inválido para estorno.');
+        err.statusCode = 400;
+        err.code = 'INVALID_PAYMENT_ID';
+        throw err;
+    }
+    return mpRequest('POST', `/v1/payments/${encodeURIComponent(cleanId)}/refunds`, {
+        accessToken,
+        body: {},
+        idempotencyKey: idempotencyKey || `refund-${cleanId}`,
+        extraHeaders: { 'X-Render-In-Process-Refunds': 'true' }
+    });
+}
+
+/**
+ * Cria assinatura recorrente mensal automática (/preapproval) no Mercado Pago.
+ */
+async function createPreapprovalSubscription({
+    accessToken,
+    isSandbox = false,
+    user,
+    plan,
+    baseUrl,
+    checkoutId,
+    payerEmail = null
+}) {
+    const cleanBaseUrl = String(baseUrl || '').replace(/\/+$/, '');
+    const unitPrice = Number((plan.priceCents / 100).toFixed(2));
+    const resolvedEmail = String(
+        payerEmail
+        || (isSandbox ? process.env.MERCADO_PAGO_SANDBOX_PAYER_EMAIL : '')
+        || user?.email
+        || ''
+    ).trim().toLowerCase();
+
+    const payload = {
+        reason: `TomPED Neonatologia - ${plan.name} (Mensal Automático)`,
+        external_reference: checkoutId,
+        payer_email: resolvedEmail,
+        auto_recurring: {
+            frequency: 1,
+            frequency_type: 'months',
+            transaction_amount: unitPrice,
+            currency_id: 'BRL'
+        },
+        back_url: `${cleanBaseUrl}/?billing=recurring&plan=${encodeURIComponent(plan.id)}&checkout_id=${encodeURIComponent(checkoutId)}`,
+        status: 'pending'
+    };
+
+    const pre = await mpRequest('POST', '/preapproval', {
+        accessToken,
+        body: payload,
+        idempotencyKey: `pre-${checkoutId}`
+    });
+
+    const checkoutUrl = isSandbox && pre.sandbox_init_point
+        ? pre.sandbox_init_point
+        : (pre.init_point || pre.sandbox_init_point);
+
+    if (!checkoutUrl) {
+        const err = new Error('Mercado Pago não retornou URL de assinatura recorrente.');
+        err.statusCode = 502;
+        err.code = 'MERCADOPAGO_INVALID_RESPONSE';
+        throw err;
+    }
+
+    return {
+        preapprovalId: String(pre.id || ''),
+        checkoutUrl,
+        initPoint: pre.init_point || null,
+        sandboxInitPoint: pre.sandbox_init_point || null
+    };
+}
+
+async function fetchPreapprovalSubscription({ accessToken, preapprovalId }) {
+    const cleanId = String(preapprovalId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(cleanId)) {
+        const err = new Error('Identificador de assinatura inválido.');
+        err.statusCode = 400;
+        err.code = 'INVALID_PREAPPROVAL_ID';
+        throw err;
+    }
+    return mpRequest('GET', `/preapproval/${encodeURIComponent(cleanId)}`, { accessToken });
+}
+
+async function searchPreapprovalsByExternalRef({ accessToken, externalReference }) {
+    const cleanRef = String(externalReference || '').trim();
+    if (!cleanRef) return [];
+    const data = await mpRequest(
+        'GET',
+        `/preapproval/search?external_reference=${encodeURIComponent(cleanRef)}&sort=date_created&criteria=desc&limit=5`,
+        { accessToken }
+    );
+    return Array.isArray(data?.results) ? data.results : [];
+}
+
+async function cancelPreapprovalSubscription({ accessToken, preapprovalId }) {
+    const cleanId = String(preapprovalId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(cleanId)) {
+        const err = new Error('Identificador de assinatura inválido.');
+        err.statusCode = 400;
+        err.code = 'INVALID_PREAPPROVAL_ID';
+        throw err;
+    }
+    return mpRequest('PUT', `/preapproval/${encodeURIComponent(cleanId)}`, {
+        accessToken,
+        body: { status: 'cancelled' }
+    });
+}
+
+async function fetchAuthorizedPayment({ accessToken, authorizedPaymentId }) {
+    const cleanId = String(authorizedPaymentId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(cleanId)) {
+        const err = new Error('Identificador de cobrança recorrente inválido.');
+        err.statusCode = 400;
+        err.code = 'INVALID_AUTHORIZED_PAYMENT_ID';
+        throw err;
+    }
+    return mpRequest('GET', `/authorized_payments/${encodeURIComponent(cleanId)}`, { accessToken });
+}
+
 module.exports = {
     getPublicBaseUrl,
     getMercadoPagoConfig,
@@ -278,5 +405,11 @@ module.exports = {
     verifyMercadoPagoWebhookSignature,
     createCheckoutPreference,
     fetchMercadoPagoPayment,
-    searchMercadoPagoPaymentsByExternalRef
+    searchMercadoPagoPaymentsByExternalRef,
+    refundMercadoPagoPayment,
+    createPreapprovalSubscription,
+    fetchPreapprovalSubscription,
+    searchPreapprovalsByExternalRef,
+    cancelPreapprovalSubscription,
+    fetchAuthorizedPayment
 };
