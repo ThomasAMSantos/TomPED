@@ -2400,9 +2400,10 @@ async function openPlansModal() {
                 : (blockedPaid
                     ? 'Pagamento em ativação'
                     : (data.sandboxMode ? 'Testar Plano (Sandbox)' : 'Voltar para Grátis'));
+            const freeBtnClass = isCurrent || (p.id === 'free' && !data.sandboxMode) ? 'btn-outline' : 'btn-primary';
             actionsHtml = `
                 <div class="plan-actions">
-                    <button type="button" class="${isCurrent ? 'btn-outline' : 'btn-primary'} btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="one_time" ${isCurrent || blockedPaid ? 'disabled' : ''}>
+                    <button type="button" class="${freeBtnClass} btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="one_time" ${isCurrent || blockedPaid ? 'disabled' : ''}>
                         ${btnLabel}
                     </button>
                 </div>

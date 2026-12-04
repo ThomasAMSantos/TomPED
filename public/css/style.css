@@ -957,7 +957,7 @@ button:disabled {
 }
 
 /* --- Pricing Cards & Plans Modal --- */
-dialog.plans-modal-dialog {
+dialog.modal-dialog.plans-modal-dialog {
     max-width: 980px;
 }
 
