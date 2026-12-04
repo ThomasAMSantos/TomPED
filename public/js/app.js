@@ -2258,11 +2258,11 @@ async function openPlansModal() {
             validUntilText = ` Válido até ${formatShortDateBR(data.subscription.current_period_end)}.`;
         }
         if (mpConfigured) {
-            banner.innerHTML = `<strong>Checkout Seguro via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''}:</strong> Escolha <strong>Assinatura Automática Mensal</strong> ou pagamento de <strong>30 dias avulso (PIX com liberação imediata, Cartão ou Boleto)</strong>. Pagando antes de vencer, os +30 dias somam ao prazo restante.${escapeHtml(validUntilText)}`;
+            banner.innerHTML = `<span><strong>Checkout Seguro via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''}:</strong> Escolha <strong>Assinatura Automática Mensal</strong> ou pagamento de <strong>30 dias avulso (PIX com liberação imediata, Cartão ou Boleto)</strong>. Pagando antes de vencer, os +30 dias somam ao prazo restante.${escapeHtml(validUntilText)}</span>`;
         } else if (data.sandboxMode) {
-            banner.innerHTML = '<strong>Modo Sandbox Ativo:</strong> Em ambiente de testes você pode alternar entre os planos para validar permissões e limites.';
+            banner.innerHTML = '<span><strong>Modo Sandbox Ativo:</strong> Em ambiente de testes você pode alternar entre os planos para validar permissões e limites.</span>';
         } else {
-            banner.innerHTML = '<strong>Planos e Segurança:</strong> Alterações para planos pagos exigem confirmação no Mercado Pago (bloqueado contra upgrades não autorizados).';
+            banner.innerHTML = '<span><strong>Planos e Segurança:</strong> Alterações para planos pagos exigem confirmação no Mercado Pago (bloqueado contra upgrades não autorizados).</span>';
         }
     }
 
