@@ -218,7 +218,9 @@ const SCHEMA_STATEMENTS = [
     `UPDATE groups SET plan_tier = CASE WHEN plan_tier = 'pro' THEN 'monthly' WHEN plan_tier = 'ward' THEN 'annual' ELSE plan_tier END WHERE plan_tier IN ('pro', 'ward')`,
     `UPDATE subscriptions SET plan_tier = CASE WHEN plan_tier = 'pro' THEN 'monthly' WHEN plan_tier = 'ward' THEN 'annual' ELSE plan_tier END WHERE plan_tier IN ('pro', 'ward')`,
     `UPDATE group_memberships SET pro_unlimited_access = FALSE WHERE pro_unlimited_access = TRUE`,
-    `CREATE INDEX IF NOT EXISTS idx_subscriptions_billing_mode ON subscriptions (user_id, billing_mode, status)`
+    `UPDATE billing_checkouts SET status = 'canceled', updated_at = NOW() WHERE status = 'pending' AND plan_tier IN ('pro', 'ward')`,
+    `CREATE INDEX IF NOT EXISTS idx_subscriptions_billing_mode ON subscriptions (user_id, billing_mode, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_billing_checkouts_status ON billing_checkouts (user_id, status, created_at DESC)`
 ];
 
 module.exports = { SCHEMA_STATEMENTS };

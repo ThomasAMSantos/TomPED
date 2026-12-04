@@ -2200,7 +2200,7 @@ async function openPlansModal() {
     const mpConfigured = Boolean(data.paymentProvider?.configured);
     const mpSandbox = Boolean(data.paymentProvider?.sandbox);
     const banner = $('plansSandboxBanner');
-    const pendingBar = $('plansPendingBar');
+    const footerNote = $('plansFooterNote');
     const refundBar = $('plansRefundBar');
     const perksBox = $('plansPaidPerksBox');
 
@@ -2231,17 +2231,18 @@ async function openPlansModal() {
         `;
     }
 
-    if (pendingBar) {
-        const pendText = $('plansPendingText');
-        const pendBtn = $('btnVerifyPendingMpPayment');
-        if (mpConfigured && data.pendingCheckout) {
+    if (footerNote) {
+        const baseFooter = '🛡️ Compra protegida: sem renovação automática (ao terminar o prazo, sua conta volta para o Grátis). Estorno integral em até 7 dias corridos (Art. 49 do CDC).';
+        if (mpConfigured && data.pendingCheckout?.provider_payment_id) {
             const normalizedPendId = ({ pro: 'monthly', ward: 'annual' })[data.pendingCheckout.plan_tier] || data.pendingCheckout.plan_tier;
             const pendPlan = data.plans.find((p) => p.id === normalizedPendId);
-            if (pendText) {
-                pendText.innerHTML = `⏳ Pagamento do plano <strong>${escapeHtml(pendPlan?.name || normalizedPendId)}</strong> aguardando confirmação (PIX/Boleto).`;
-            }
+            const pendName = pendPlan?.name || normalizedPendId;
+            footerNote.innerHTML = `
+                <span>${baseFooter}</span>
+                <button type="button" class="plans-verify-link" id="btnVerifyPendingMpPayment" data-checkout-id="${escapeHtml(data.pendingCheckout.id)}">PIX/Boleto em processamento para o plano ${escapeHtml(pendName)} — verificar liberação</button>
+            `;
+            const pendBtn = $('btnVerifyPendingMpPayment');
             if (pendBtn) {
-                pendBtn.dataset.checkoutId = data.pendingCheckout.id;
                 pendBtn.onclick = async () => {
                     pendBtn.disabled = true;
                     try {
@@ -2257,9 +2258,8 @@ async function openPlansModal() {
                             await openPlansModal();
                             if (state.activeGroupId) await loadGroups(state.activeGroupId);
                         } else if (confirmRes.pending) {
-                            showToast('⏳ Pagamento ainda pendente no Mercado Pago. Tente novamente em instantes após concluir.');
+                            showToast('⏳ Pagamento ainda aguardando compensação no Mercado Pago.');
                         } else {
-                            showToast('ℹ️ Checkout anterior encerrado ou recusado. Você pode iniciar um novo pagamento.');
                             await openPlansModal();
                         }
                     } catch (err) {
@@ -2269,10 +2269,8 @@ async function openPlansModal() {
                     }
                 };
             }
-            pendingBar.classList.remove('hidden');
         } else {
-            if (pendText) pendText.textContent = '';
-            pendingBar.classList.add('hidden');
+            footerNote.innerHTML = `<span>${baseFooter}</span>`;
         }
     }
 

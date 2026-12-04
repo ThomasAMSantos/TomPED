@@ -73,7 +73,7 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
             [req.user.id]
         );
         const pendingRes = await query(
-            `SELECT id, plan_tier, billing_mode, expected_cents, status, preference_id, created_at
+            `SELECT id, plan_tier, billing_mode, expected_cents, status, preference_id, provider_payment_id, created_at
              FROM billing_checkouts
              WHERE user_id = $1 AND status = 'pending' AND created_at > NOW() - INTERVAL '24 hours'
              ORDER BY created_at DESC
@@ -662,6 +662,12 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
             });
 
             await withTransaction(async (tx) => {
+                await tx.query(
+                    `UPDATE billing_checkouts
+                     SET status = 'expired', updated_at = NOW()
+                     WHERE user_id = $1 AND status = 'pending' AND provider_payment_id IS NULL`,
+                    [req.user.id]
+                );
                 await tx.query(
                     `INSERT INTO billing_checkouts (
                         id, user_id, plan_tier, expected_cents, currency_id, provider, preference_id, status, billing_mode
