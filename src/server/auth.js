@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { query } = require('./db');
 const { getAppSecret, decryptText } = require('./cryptoStore');
+const { normalizePlanTier } = require('./plans');
 
 const VALID_UFS = new Set([
     'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG',
@@ -149,7 +150,7 @@ function sanitizeUser(row) {
         institution: decryptText(row.institution) || '',
         coren: decryptText(row.coren) || '',
         corenUf: row.coren_uf || '',
-        planTier: row.plan_tier || 'free',
+        planTier: normalizePlanTier(row.plan_tier),
         subscriptionStatus: row.subscription_status || 'active',
         tokenVersion: Number(row.token_version || 1),
         lgpdAcceptedAt: row.lgpd_accepted_at,

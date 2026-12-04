@@ -45,8 +45,8 @@ router.post('/patients/:patientId/evolutions', requireAuth, async (req, res, nex
         }
 
         const staticData = parseJson(patient.static_data, {});
-        const plan = getPlan(membership.plan_tier);
-        const effectiveLimits = getEffectiveMemberClinicalLimits(membership);
+        const userPlan = getPlan(req.user.planTier);
+        const effectiveLimits = getEffectiveMemberClinicalLimits(req.user, membership);
         const created = await withTransaction(async (tx) => {
             if (effectiveLimits.maxEvolutionsPerPatient !== null) {
                 const countRes = effectiveLimits.evolutionScope === 'author'
@@ -59,11 +59,9 @@ router.post('/patients/:patientId/evolutions', requireAuth, async (req, res, nex
                         [patient.id]
                     );
                 if (hasReachedLimit(countRes.rows[0]?.total || 0, effectiveLimits.maxEvolutionsPerPatient)) {
-                    const upgradeHint = membership.plan_tier === 'pro'
-                        ? 'Solicite ao criador do grupo liberá-lo como um dos 2 acessos ilimitados do plano Pro ou faça upgrade para Centro de Neonatologia.'
-                        : 'Faça upgrade para o plano Pro ou Centro de Neonatologia para evoluções ilimitadas.';
+                    const upgradeHint = 'A assinatura é individual: assine o plano Mensal, Semestral ou Anual para liberar evoluções ilimitadas.';
                     const err = new Error(
-                        `Limite de ${effectiveLimits.maxEvolutionsPerPatient} evoluções por paciente atingido no plano ${plan.name}. ${upgradeHint}`
+                        `Limite de ${effectiveLimits.maxEvolutionsPerPatient} evoluções por paciente atingido no plano ${userPlan.name}. ${upgradeHint}`
                     );
                     err.statusCode = 402;
                     err.code = 'PLAN_LIMIT_REACHED';
@@ -158,8 +156,8 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
             });
         }
 
-        const plan = getPlan(membership.plan_tier);
-        const effectiveLimits = getEffectiveMemberClinicalLimits(membership);
+        const userPlan = getPlan(req.user.planTier);
+        const effectiveLimits = getEffectiveMemberClinicalLimits(req.user, membership);
         const now = new Date();
         const actorSnapshot = buildActorSnapshot(req.user);
         const updatedStatic = mergePatientStaticProgress(oldStatic, nextClinical, req.body.staticUpdates);
@@ -211,11 +209,9 @@ router.patch('/evolutions/:evolutionId', requireAuth, async (req, res, next) => 
                     [existing.id]
                 );
                 if (hasReachedLimit(editsRes.rows[0]?.total || 0, effectiveLimits.maxEditsPerEvolution)) {
-                    const upgradeHint = membership.plan_tier === 'pro'
-                        ? 'Solicite ao criador do grupo liberá-lo como um dos 2 acessos ilimitados do plano Pro ou faça upgrade para Centro de Neonatologia.'
-                        : 'Faça upgrade para o plano Pro ou Centro de Neonatologia para edições ilimitadas.';
+                    const upgradeHint = 'A assinatura é individual: assine o plano Mensal, Semestral ou Anual para liberar edições ilimitadas.';
                     const err = new Error(
-                        `Limite de ${effectiveLimits.maxEditsPerEvolution} edições nesta evolução atingido no plano ${plan.name}. ${upgradeHint}`
+                        `Limite de ${effectiveLimits.maxEditsPerEvolution} edições nesta evolução atingido no plano ${userPlan.name}. ${upgradeHint}`
                     );
                     err.statusCode = 402;
                     err.code = 'PLAN_LIMIT_REACHED';

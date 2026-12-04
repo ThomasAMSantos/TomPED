@@ -2,29 +2,13 @@ const crypto = require('crypto');
 const express = require('express');
 const { query, withTransaction } = require('../db');
 const { requireAuth, formatActorCredentials } = require('../auth');
-const { getPlan, hasReachedLimit, getEffectiveMemberClinicalLimits } = require('../plans');
+const { getPlan, hasReachedLimit, getEffectiveMemberClinicalLimits, normalizePlanTier } = require('../plans');
 const { safeTimezone } = require('../clinical');
 const { decryptText } = require('../cryptoStore');
 const { recordBackupSnapshot } = require('../backupService');
 const { syncExpiredSubscriptionForUser } = require('../planLifecycle');
 
 const router = express.Router();
-
-async function getOwnerProSeatUsers(executor, ownerId) {
-    const { rows } = await executor.query(
-        `SELECT gm.user_id, gm.group_id, g.name AS group_name
-         FROM group_memberships gm
-         JOIN groups g ON g.id = gm.group_id
-         WHERE g.owner_id = $1
-           AND g.deleted_at IS NULL
-           AND gm.status = 'active'
-           AND gm.member_role != 'owner'
-           AND gm.pro_unlimited_access = TRUE`,
-        [ownerId]
-    );
-    const distinctUserIds = [...new Set(rows.map((r) => r.user_id))];
-    return { rows, distinctUserIds, totalUsed: distinctUserIds.length };
-}
 
 async function countGroupSeatUsage(executor, groupId) {
     const res = await executor.query(
@@ -53,7 +37,6 @@ async function getActiveMembership(groupId, userId) {
         const sync = await syncExpiredSubscriptionForUser(membership.owner_id);
         if (sync.expired) {
             membership.plan_tier = 'free';
-            membership.pro_unlimited_access = false;
         }
     }
     return membership;
@@ -89,7 +72,7 @@ router.get('/groups', requireAuth, async (req, res, next) => {
         }
 
         const groups = rows.map((r) => {
-            const effectivePlanTier = expiredOwners.has(r.owner_id) ? 'free' : r.plan_tier;
+            const effectivePlanTier = expiredOwners.has(r.owner_id) ? 'free' : normalizePlanTier(r.plan_tier);
             return {
                 id: r.id,
                 name: r.name,
@@ -210,8 +193,8 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
         }
 
         const membersRes = await query(
-            `SELECT gm.id, gm.member_role, gm.status, gm.pro_unlimited_access, gm.joined_at,
-                    u.id AS user_id, u.name, u.email, u.role_type,
+            `SELECT gm.id, gm.member_role, gm.status, gm.joined_at,
+                    u.id AS user_id, u.name, u.email, u.role_type, u.plan_tier AS member_plan_tier,
                     u.crm, u.crm_uf, u.rqe, u.matricula, u.institution, u.coren, u.coren_uf
              FROM group_memberships gm
              JOIN users u ON u.id = gm.user_id
@@ -230,7 +213,7 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
             roleType: m.role_type,
             memberRole: m.member_role,
             status: m.status,
-            proUnlimitedAccess: Boolean(m.pro_unlimited_access),
+            memberPlanTier: normalizePlanTier(m.member_plan_tier),
             joinedAt: m.joined_at,
             credentials: formatActorCredentials({
                 roleType: m.role_type,
@@ -268,17 +251,6 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
         }
 
         const groupPlan = getPlan(membership.plan_tier);
-        let proSeatUsage = null;
-        if (membership.plan_tier === 'pro') {
-            const seatInfo = await getOwnerProSeatUsers({ query }, membership.owner_id);
-            const inThisGroup = new Set(members.filter((m) => m.status === 'active' && m.proUnlimitedAccess).map((m) => m.userId));
-            const inOtherGroups = seatInfo.distinctUserIds.filter((uid) => !inThisGroup.has(uid)).length;
-            proSeatUsage = {
-                used: seatInfo.totalUsed,
-                max: groupPlan.maxProUnlimitedMembers,
-                inOtherGroups
-            };
-        }
 
         res.json({
             group: {
@@ -288,13 +260,12 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
                 sectorType: membership.sector_type,
                 ownerId: membership.owner_id,
                 timezone: membership.timezone,
-                planTier: membership.plan_tier,
+                planTier: normalizePlanTier(membership.plan_tier),
                 requireInviteApproval: membership.require_invite_approval,
                 memberRole: membership.member_role,
                 isOwner: membership.owner_id === req.user.id,
                 canManage: canManageGroup(membership, req.user),
-                myClinicalLimits: getEffectiveMemberClinicalLimits(membership),
-                proSeatUsage,
+                myClinicalLimits: getEffectiveMemberClinicalLimits(req.user, membership),
                 limits: groupPlan
             },
             members,
@@ -608,9 +579,10 @@ router.patch('/groups/:groupId/members/:membershipId', requireAuth, async (req, 
             return res.status(403).json({ error: 'Apenas médicos responsáveis podem gerenciar membros.' });
         }
 
-        const hasProToggle = req.body.proUnlimitedAccess !== undefined;
-        if (hasProToggle && membership.owner_id !== req.user.id) {
-            return res.status(403).json({ error: 'Somente o criador do grupo pode escolher quais membros têm acesso Pro ilimitado.' });
+        if (req.body.proUnlimitedAccess !== undefined && req.body.status === undefined) {
+            return res.status(400).json({
+                error: 'A escolha de membros foi removida: cada profissional utiliza a própria assinatura individual.'
+            });
         }
 
         const result = await withTransaction(async (tx) => {
@@ -643,44 +615,15 @@ router.patch('/groups/:groupId/members/:membershipId', requireAuth, async (req, 
                 }
             }
 
-            let nextProAccess = nextStatus === 'revoked' ? false : Boolean(target.pro_unlimited_access);
-            if (hasProToggle) {
-                const requestedPro = Boolean(req.body.proUnlimitedAccess);
-                if (requestedPro) {
-                    if (membership.plan_tier !== 'pro') {
-                        return {
-                            statusCode: 400,
-                            error: 'A escolha de até 2 membros com acesso ilimitado é exclusiva do plano Médico / Preceptor Pro.'
-                        };
-                    }
-                    if (nextStatus !== 'active') {
-                        return {
-                            statusCode: 400,
-                            error: 'Apenas membros ativos podem receber o acesso Pro ilimitado.'
-                        };
-                    }
-                    const proSeats = await getOwnerProSeatUsers(tx, membership.owner_id);
-                    const alreadyHasSeat = proSeats.distinctUserIds.includes(target.user_id);
-                    if (!alreadyHasSeat && hasReachedLimit(proSeats.totalUsed, plan.maxProUnlimitedMembers)) {
-                        return {
-                            statusCode: 402,
-                            code: 'PLAN_LIMIT_REACHED',
-                            error: `Limite de ${plan.maxProUnlimitedMembers} membros com acesso Pro ilimitado (contando todos os seus grupos) já atingido. Remova o acesso de alguém antes de escolher outra pessoa.`
-                        };
-                    }
-                }
-                nextProAccess = nextStatus === 'active' ? requestedPro : false;
-            }
-
             await tx.query(
-                'UPDATE group_memberships SET status = $1, pro_unlimited_access = $2 WHERE id = $3',
-                [nextStatus, nextProAccess, target.id]
+                'UPDATE group_memberships SET status = $1, pro_unlimited_access = FALSE WHERE id = $2',
+                [nextStatus, target.id]
             );
 
             await recordBackupSnapshot(tx, {
                 actor: req.user,
                 eventCategory: 'team',
-                action: hasProToggle && req.body.status === undefined ? 'MEMBER_PRO_SEAT_UPDATE' : 'MEMBER_STATUS_UPDATE',
+                action: 'MEMBER_STATUS_UPDATE',
                 entityType: 'membership',
                 entityId: target.id,
                 groupId: membership.group_id,
@@ -688,13 +631,12 @@ router.patch('/groups/:groupId/members/:membershipId', requireAuth, async (req, 
                 snapshotData: {
                     targetMembershipId: target.id,
                     targetUserId: target.user_id,
-                    status: { before: target.status, after: nextStatus },
-                    proUnlimitedAccess: { before: Boolean(target.pro_unlimited_access), after: nextProAccess }
+                    status: { before: target.status, after: nextStatus }
                 },
                 req
             });
 
-            return { statusCode: 200, data: { ok: true, status: nextStatus, proUnlimitedAccess: nextProAccess } };
+            return { statusCode: 200, data: { ok: true, status: nextStatus } };
         });
 
         if (result.error) {

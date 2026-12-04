@@ -2,7 +2,15 @@ const crypto = require('crypto');
 const express = require('express');
 const { query, withTransaction, parseJson } = require('../db');
 const { requireAuth, sanitizeUser, formatActorCredentials } = require('../auth');
-const { getAllPlans, getPlan } = require('../plans');
+const {
+    VALID_PLAN_IDS,
+    PAID_FEATURES,
+    normalizePlanTier,
+    getAllPlans,
+    getPlan,
+    getPlanDurationDays,
+    getPlanDurationMs
+} = require('../plans');
 const { getActiveMembership, canManageGroup } = require('./groupRoutes');
 const { decryptText } = require('../cryptoStore');
 const { recordBackupSnapshot, sanitizeSnapshotUser } = require('../backupService');
@@ -38,7 +46,7 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
     try {
         await syncExpiredSubscriptionForUser(req.user.id, req);
         const userRes = await query('SELECT plan_tier, subscription_status FROM users WHERE id = $1 LIMIT 1', [req.user.id]);
-        const effectivePlanTier = userRes.rows[0]?.plan_tier || req.user.planTier || 'free';
+        const effectivePlanTier = normalizePlanTier(userRes.rows[0]?.plan_tier || req.user.planTier || 'free');
         const effectiveSubStatus = userRes.rows[0]?.subscription_status || req.user.subscriptionStatus || 'active';
 
         const ownedRes = await query('SELECT COUNT(*)::int AS total FROM groups WHERE owner_id = $1 AND deleted_at IS NULL', [req.user.id]);
@@ -122,6 +130,7 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
         const mp = getMercadoPagoConfig();
         res.json({
             plans: getAllPlans(),
+            paidFeatures: PAID_FEATURES,
             currentPlan: getPlan(effectivePlanTier),
             subscriptionStatus: effectiveSubStatus,
             subscription: subRes.rows[0] || null,
@@ -261,20 +270,22 @@ async function activateSubscriptionPeriodInTx(tx, {
         }
     }
 
+    const targetPlanTier = normalizePlanTier(checkout.plan_tier);
     const activePeriodRes = await tx.query(
         `SELECT current_period_end
          FROM subscriptions
-         WHERE user_id = $1 AND plan_tier = $2 AND status = 'active' AND current_period_end > NOW()
+         WHERE user_id = $1 AND plan_tier != 'free' AND status = 'active' AND current_period_end > NOW()
          ORDER BY current_period_end DESC
          LIMIT 1`,
-        [checkout.user_id, checkout.plan_tier]
+        [checkout.user_id]
     );
     const now = Date.now();
     const existingEndMs = activePeriodRes.rows[0]?.current_period_end
         ? new Date(activePeriodRes.rows[0].current_period_end).getTime()
         : 0;
     const baseMs = existingEndMs > now ? existingEndMs : now;
-    const periodEnd = new Date(baseMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const durationDays = getPlanDurationDays(targetPlanTier);
+    const periodEnd = new Date(baseMs + getPlanDurationMs(targetPlanTier)).toISOString();
 
     await tx.query(
         `UPDATE billing_checkouts
@@ -287,7 +298,7 @@ async function activateSubscriptionPeriodInTx(tx, {
     );
     await applyPlanTransitionInTx(tx, {
         userId: checkout.user_id,
-        planTier: checkout.plan_tier,
+        planTier: targetPlanTier,
         subscriptionStatus: 'active'
     });
     await tx.query(
@@ -295,11 +306,12 @@ async function activateSubscriptionPeriodInTx(tx, {
             id, user_id, plan_tier, billing_cycle, price_cents, status,
             provider, provider_customer_id, provider_subscription_id, provider_payment_id,
             external_reference, payment_method, billing_mode, current_period_end
-         ) VALUES ($1, $2, $3, 'monthly', $4, 'active', 'mercadopago', $5, $6, $7, $8, $9, $10, $11)`,
+         ) VALUES ($1, $2, $3, $4, $5, 'active', 'mercadopago', $6, $7, $8, $9, $10, $11, $12)`,
         [
             crypto.randomUUID(),
             checkout.user_id,
-            checkout.plan_tier,
+            targetPlanTier,
+            targetPlanTier,
             checkout.expected_cents,
             payerId,
             preapprovalId,
@@ -311,7 +323,7 @@ async function activateSubscriptionPeriodInTx(tx, {
         ]
     );
     await recordBackupSnapshot(tx, {
-        actor: { ...actorUser, planTier: checkout.plan_tier },
+        actor: { ...actorUser, planTier: targetPlanTier },
         eventCategory: 'billing',
         action: billingMode === 'recurring' ? 'RECURRING_SUBSCRIPTION_ACTIVATED' : 'PAYMENT_APPROVED',
         entityType: 'subscription',
@@ -322,7 +334,8 @@ async function activateSubscriptionPeriodInTx(tx, {
             checkoutId: checkout.id,
             preferenceId: checkout.preference_id,
             beforePlan: actorUser.planTier,
-            afterPlan: checkout.plan_tier,
+            afterPlan: targetPlanTier,
+            durationDays,
             paymentId,
             preapprovalId,
             amountCents: paidCents ?? checkout.expected_cents,
@@ -336,8 +349,9 @@ async function activateSubscriptionPeriodInTx(tx, {
         ok: true,
         activated: true,
         alreadyProcessed: false,
-        planTier: checkout.plan_tier,
-        plan: getPlan(checkout.plan_tier),
+        planTier: targetPlanTier,
+        plan: getPlan(targetPlanTier),
+        durationDays,
         paymentStatus: paymentId ? 'approved' : 'authorized',
         paymentId,
         preapprovalId,
@@ -634,10 +648,11 @@ async function reconcileAuthorizedRecurringPayment({ authorizedPaymentId, req = 
 
 router.post('/billing/checkout', requireAuth, async (req, res, next) => {
     try {
-        const planTier = String(req.body.planTier || '').trim();
-        if (!['free', 'pro', 'ward'].includes(planTier)) {
+        const rawPlanTier = String(req.body.planTier || '').trim();
+        if (!['free', 'monthly', 'semiannual', 'annual', 'pro', 'ward'].includes(rawPlanTier)) {
             return res.status(400).json({ error: 'Plano inválido.' });
         }
+        const planTier = normalizePlanTier(rawPlanTier);
 
         const billingMode = req.body.billingMode === 'recurring' ? 'recurring' : 'one_time';
         const payerEmail = req.body.payerEmail ? String(req.body.payerEmail).trim() : null;
@@ -701,7 +716,7 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
                     preapprovalId: pre.preapprovalId,
                     checkoutUrl: pre.checkoutUrl,
                     plan,
-                    message: `Redirecionando para ativar a assinatura mensal automática do ${plan.name} no Mercado Pago...`
+                    message: `Redirecionando para ativar a assinatura automática do plano ${plan.name} no Mercado Pago...`
                 });
             }
 
@@ -762,7 +777,7 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
         }
 
         const isSandboxRun = isBillingSandboxAllowed();
-        const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const periodEnd = new Date(Date.now() + getPlanDurationMs(planTier)).toISOString();
         await withTransaction(async (tx) => {
             await applyPlanTransitionInTx(tx, {
                 userId: req.user.id,
@@ -772,11 +787,12 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
             await tx.query(
                 `INSERT INTO subscriptions (
                     id, user_id, plan_tier, billing_cycle, price_cents, status, provider, current_period_end
-                 ) VALUES ($1, $2, $3, 'monthly', $4, 'active', $5, $6)`,
+                 ) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)`,
                 [
                     crypto.randomUUID(),
                     req.user.id,
                     planTier,
+                    planTier === 'free' ? 'free' : planTier,
                     plan.priceCents,
                     isSandboxRun ? 'local_sandbox' : 'self_downgrade',
                     periodEnd
@@ -1209,13 +1225,13 @@ router.post('/billing/webhook', async (req, res, next) => {
         }
 
         const { userId, planTier, status } = req.body || {};
-        if (!userId || !['free', 'pro', 'ward'].includes(planTier || '')) {
+        if (!userId || !['free', 'monthly', 'semiannual', 'annual', 'pro', 'ward'].includes(planTier || '')) {
             return res.status(400).json({ error: 'Payload de webhook incompleto.' });
         }
 
         const nextStatus = ['active', 'trialing', 'past_due', 'canceled'].includes(status) ? status : 'active';
         await withTransaction(async (tx) => {
-            await applyPlanTransitionInTx(tx, { userId, planTier, subscriptionStatus: nextStatus });
+            await applyPlanTransitionInTx(tx, { userId, planTier: normalizePlanTier(planTier), subscriptionStatus: nextStatus });
         });
 
         res.json({ received: true });

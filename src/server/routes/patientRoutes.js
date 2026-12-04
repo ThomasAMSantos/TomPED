@@ -651,7 +651,8 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
         );
 
         const groupPlan = getPlan(membership.plan_tier);
-        const effectiveLimits = getEffectiveMemberClinicalLimits(membership);
+        const userPlan = getPlan(req.user.planTier);
+        const effectiveLimits = getEffectiveMemberClinicalLimits(req.user, membership);
         const editCountByEvoId = new Map();
         for (const a of auditRes.rows) {
             if (a.entity_type === 'evolution' && a.action === 'UPDATE' && a.entity_id) {
@@ -712,7 +713,7 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
                     : !isSameDay
                         ? 'Edição bloqueada: só é permitida no mesmo dia do registro.'
                         : editLimitReached
-                            ? `Limite de ${effectiveLimits.maxEditsPerEvolution} edições nesta evolução atingido (${groupPlan.name}).`
+                            ? `Limite de ${effectiveLimits.maxEditsPerEvolution} edições nesta evolução atingido (${userPlan.name}).`
                             : null,
                 canCoSign: req.user.roleType === 'doctor' && e.review_status === 'pending_review'
             };
@@ -800,8 +801,10 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
                 lastClinicalData: latestClinical
             },
             planLimits: {
-                planTier: membership.plan_tier,
-                planName: groupPlan.name,
+                planTier: userPlan.id,
+                planName: userPlan.name,
+                groupPlanTier: groupPlan.id,
+                groupPlanName: groupPlan.name,
                 maxEvolutionsPerPatient: effectiveLimits.maxEvolutionsPerPatient,
                 maxEditsPerEvolution: effectiveLimits.maxEditsPerEvolution,
                 hasUnlimitedClinical: effectiveLimits.hasUnlimitedClinical,

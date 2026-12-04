@@ -956,37 +956,166 @@ button:disabled {
     overflow-x: auto;
 }
 
-/* --- Pricing Cards --- */
+/* --- Pricing Cards & Plans Modal --- */
+dialog.plans-modal-dialog {
+    max-width: 980px;
+}
+
+.plans-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.plans-perks-card {
+    background: var(--bg-input);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.plans-perks-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+    margin-bottom: 8px;
+    color: var(--text-main);
+}
+
+.plans-perks-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 14px;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
 .plans-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
+    align-items: stretch;
 }
 
 .plan-card {
     background: var(--bg-input);
     border: 1px solid var(--border-color);
-    border-radius: 10px;
-    padding: 16px;
+    border-radius: 12px;
+    padding: 15px 14px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     gap: 12px;
+    position: relative;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.plan-card.featured {
+    border-color: var(--primary);
+    background: linear-gradient(180deg, var(--info-bg) 0%, var(--bg-input) 42%);
 }
 
 .plan-card.current {
-    border-color: var(--primary);
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+    border-color: var(--success);
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
 }
 
-.plan-card ul {
-    margin: 0;
-    padding-left: 18px;
-    font-size: 0.8rem;
-    color: var(--text-muted);
+.plan-card-head {
     display: flex;
     flex-direction: column;
     gap: 6px;
+}
+
+.plan-title {
+    margin: 2px 0 0 0;
+    border: none;
+    padding: 0;
+    font-size: 1.05rem;
+}
+
+.plan-price-row {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    margin-top: 2px;
+}
+
+.plan-price-value {
+    font-size: 1.55rem;
+    font-weight: 800;
+    line-height: 1.1;
+    color: var(--text-main);
+}
+
+.plan-price-unit {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.plan-cycle-note {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+    min-height: 32px;
+}
+
+.plan-savings-pill {
+    display: inline-block;
+    align-self: flex-start;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: var(--success-bg);
+    color: var(--success);
+}
+
+.plan-card ul {
+    margin: 6px 0 0 0;
+    padding-left: 16px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    line-height: 1.35;
+}
+
+.plan-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: auto;
+}
+
+.plan-actions button {
+    width: 100%;
+    justify-content: center;
+}
+
+.plans-footer-note {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    text-align: center;
+    padding-top: 4px;
+}
+
+@media (max-width: 920px) {
+    .plans-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .plans-perks-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 560px) {
+    .plans-grid {
+        grid-template-columns: 1fr;
+    }
+    .plan-cycle-note {
+        min-height: 0;
+    }
 }
 
 /* --- Native Dialog Modals --- */

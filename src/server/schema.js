@@ -15,7 +15,7 @@ const SCHEMA_STATEMENTS = [
         institution TEXT,
         coren TEXT,
         coren_uf TEXT,
-        plan_tier TEXT NOT NULL DEFAULT 'free' CHECK (plan_tier IN ('free', 'pro', 'ward')),
+        plan_tier TEXT NOT NULL DEFAULT 'free' CHECK (plan_tier IN ('free', 'monthly', 'semiannual', 'annual', 'pro', 'ward')),
         subscription_status TEXT NOT NULL DEFAULT 'active' CHECK (subscription_status IN ('active', 'trialing', 'past_due', 'canceled')),
         email_verified_at TIMESTAMPTZ DEFAULT NULL,
         verification_token_hash TEXT DEFAULT NULL,
@@ -35,7 +35,7 @@ const SCHEMA_STATEMENTS = [
         sector_type TEXT NOT NULL DEFAULT 'alojamento_conjunto',
         owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
         timezone TEXT NOT NULL DEFAULT 'America/Sao_Paulo',
-        plan_tier TEXT NOT NULL DEFAULT 'free' CHECK (plan_tier IN ('free', 'pro', 'ward')),
+        plan_tier TEXT NOT NULL DEFAULT 'free' CHECK (plan_tier IN ('free', 'monthly', 'semiannual', 'annual', 'pro', 'ward')),
         require_invite_approval BOOLEAN NOT NULL DEFAULT FALSE,
         deleted_at TIMESTAMPTZ DEFAULT NULL,
         deleted_by TEXT REFERENCES users(id),
@@ -131,7 +131,7 @@ const SCHEMA_STATEMENTS = [
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
-        plan_tier TEXT NOT NULL CHECK (plan_tier IN ('free', 'pro', 'ward')),
+        plan_tier TEXT NOT NULL CHECK (plan_tier IN ('free', 'monthly', 'semiannual', 'annual', 'pro', 'ward')),
         billing_cycle TEXT NOT NULL DEFAULT 'monthly',
         price_cents INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'trialing', 'past_due', 'canceled')),
@@ -187,7 +187,7 @@ const SCHEMA_STATEMENTS = [
     `CREATE TABLE IF NOT EXISTS billing_checkouts (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        plan_tier TEXT NOT NULL CHECK (plan_tier IN ('pro', 'ward')),
+        plan_tier TEXT NOT NULL CHECK (plan_tier IN ('monthly', 'semiannual', 'annual', 'pro', 'ward')),
         expected_cents INTEGER NOT NULL,
         currency_id TEXT NOT NULL DEFAULT 'BRL',
         provider TEXT NOT NULL DEFAULT 'mercadopago',
@@ -205,7 +205,20 @@ const SCHEMA_STATEMENTS = [
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_provider_payment ON subscriptions (provider_payment_id)`,
     `ALTER TABLE billing_checkouts ADD COLUMN IF NOT EXISTS billing_mode TEXT NOT NULL DEFAULT 'one_time'`,
     `ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS billing_mode TEXT NOT NULL DEFAULT 'one_time'`,
-    `CREATE INDEX IF NOT EXISTS idx_subscriptions_user_status_end ON subscriptions (user_id, status, current_period_end DESC)`
+    `CREATE INDEX IF NOT EXISTS idx_subscriptions_user_status_end ON subscriptions (user_id, status, current_period_end DESC)`,
+    `ALTER TABLE users DROP CONSTRAINT IF EXISTS users_plan_tier_check`,
+    `ALTER TABLE users ADD CONSTRAINT users_plan_tier_check CHECK (plan_tier IN ('free', 'monthly', 'semiannual', 'annual', 'pro', 'ward'))`,
+    `ALTER TABLE groups DROP CONSTRAINT IF EXISTS groups_plan_tier_check`,
+    `ALTER TABLE groups ADD CONSTRAINT groups_plan_tier_check CHECK (plan_tier IN ('free', 'monthly', 'semiannual', 'annual', 'pro', 'ward'))`,
+    `ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_plan_tier_check`,
+    `ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_plan_tier_check CHECK (plan_tier IN ('free', 'monthly', 'semiannual', 'annual', 'pro', 'ward'))`,
+    `ALTER TABLE billing_checkouts DROP CONSTRAINT IF EXISTS billing_checkouts_plan_tier_check`,
+    `ALTER TABLE billing_checkouts ADD CONSTRAINT billing_checkouts_plan_tier_check CHECK (plan_tier IN ('monthly', 'semiannual', 'annual', 'pro', 'ward'))`,
+    `UPDATE users SET plan_tier = CASE WHEN plan_tier = 'pro' THEN 'monthly' WHEN plan_tier = 'ward' THEN 'annual' ELSE plan_tier END WHERE plan_tier IN ('pro', 'ward')`,
+    `UPDATE groups SET plan_tier = CASE WHEN plan_tier = 'pro' THEN 'monthly' WHEN plan_tier = 'ward' THEN 'annual' ELSE plan_tier END WHERE plan_tier IN ('pro', 'ward')`,
+    `UPDATE subscriptions SET plan_tier = CASE WHEN plan_tier = 'pro' THEN 'monthly' WHEN plan_tier = 'ward' THEN 'annual' ELSE plan_tier END WHERE plan_tier IN ('pro', 'ward')`,
+    `UPDATE group_memberships SET pro_unlimited_access = FALSE WHERE pro_unlimited_access = TRUE`,
+    `CREATE INDEX IF NOT EXISTS idx_subscriptions_billing_mode ON subscriptions (user_id, billing_mode, status)`
 ];
 
 module.exports = { SCHEMA_STATEMENTS };

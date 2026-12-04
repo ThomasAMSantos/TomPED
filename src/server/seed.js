@@ -33,7 +33,7 @@ async function seed() {
     await withTransaction(async (tx) => {
         await tx.query(
             `INSERT INTO users (id, name, email, email_hash, phone, password_hash, role_type, crm, crm_uf, rqe, plan_tier, token_version, lgpd_accepted_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 'doctor', $7, 'CE', $8, 'pro', 1, NOW())`,
+             VALUES ($1, $2, $3, $4, $5, $6, 'doctor', $7, 'CE', $8, 'monthly', 1, NOW())`,
             [
                 docId,
                 encryptText('Dra. Ana Beatriz Lima'),
@@ -64,7 +64,7 @@ async function seed() {
 
         await tx.query(
             `INSERT INTO groups (id, name, hospital_name, sector_type, owner_id, timezone, plan_tier)
-             VALUES ($1, 'Alojamento Conjunto - Ala A', 'Maternidade Escola Demo', 'alojamento_conjunto', $2, 'America/Sao_Paulo', 'pro')`,
+             VALUES ($1, 'Alojamento Conjunto - Ala A', 'Maternidade Escola Demo', 'alojamento_conjunto', $2, 'America/Sao_Paulo', 'monthly')`,
             [groupId, docId]
         );
 

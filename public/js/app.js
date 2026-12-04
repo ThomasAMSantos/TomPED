@@ -281,8 +281,8 @@ function updateTopbarUser() {
     $('userPillName').textContent = user.name;
     $('userPillCreds').textContent = formatRoleCredentials(user);
 
-    const planNames = { free: 'Gratuito', pro: 'Médico Pro', ward: 'Centro Neo' };
-    $('userPlanLabel').textContent = planNames[user.planTier] || 'Gratuito';
+    const planNames = { free: 'Grátis', monthly: 'Mensal', semiannual: 'Semestral', annual: 'Anual', pro: 'Mensal', ward: 'Anual' };
+    $('userPlanLabel').textContent = planNames[user.planTier] || 'Grátis';
     $('btnOpenNewGroup')?.classList.toggle('hidden', user.roleType !== 'doctor');
 }
 
@@ -441,8 +441,8 @@ async function selectGroup(groupId) {
         ? `${lim.maxMembersPerGroup} pessoas`
         : 'pessoas ilimitadas';
     const evoLimitLabel = g.myClinicalLimits?.hasUnlimitedClinical
-        ? (g.planTier === 'pro' && g.proSeatUsage ? `evoluções ilimitadas (${g.proSeatUsage.used}/${g.proSeatUsage.max} membros Pro)` : 'evoluções ilimitadas')
-        : (g.planTier === 'pro' ? 'seu acesso: 2 evol./paciente (Pro parcial)' : '2 evol./paciente');
+        ? 'evoluções ilimitadas (sua assinatura)'
+        : 'seu acesso: 2 evol./paciente (plano Grátis)';
     $('activeGroupMeta').textContent = `${g.hospitalName ? g.hospitalName + ' • ' : ''}Fuso: ${g.timezone} • Limite: ${bedsLimitLabel} • ${membersLimitLabel} • ${evoLimitLabel}`;
 
     $('inviteGeneratorBox').classList.toggle('hidden', !g.canManage);
@@ -498,49 +498,21 @@ function renderTeamAndInvites(detail) {
         });
     }
 
-    const g = detail.group;
-    const isOwner = Boolean(g.isOwner || (state.user && g.ownerId === state.user.id));
-    const proSummary = $('proSeatSummaryBox');
-    if (proSummary) {
-        if (g.planTier === 'pro' && g.proSeatUsage) {
-            const u = g.proSeatUsage;
-            const otherHint = u.inOtherGroups > 0 ? ` (${u.inOtherGroups} em outro grupo seu)` : '';
-            proSummary.innerHTML = `
-                <span>
-                    ⭐ <strong>Acessos Pro Ilimitados (contando todos os grupos do criador): ${u.used} / ${u.max}</strong>${escapeHtml(otherHint)}.<br>
-                    <span class="muted">O criador sempre possui evoluções e edições ilimitadas. Escolha até ${u.max} membros ativos para liberar o mesmo acesso — ao remover um membro ou retirar o acesso, a vaga libera imediatamente para outro.</span>
-                </span>
-            `;
-            proSummary.classList.remove('hidden');
-        } else {
-            proSummary.classList.add('hidden');
-            proSummary.innerHTML = '';
-        }
-    }
-
     $('membersList').innerHTML = detail.members.map((m) => {
         const badgeClass = m.status === 'pending' ? 'badge-warning' : 'badge-success';
         const statusLabel = m.status === 'pending' ? 'Pendente' : m.memberRole;
-        const proBadge = g.planTier === 'pro' && m.memberRole === 'owner'
-            ? '<span class="badge badge-primary">⭐ Ilimitado (Dono)</span>'
-            : (g.planTier === 'pro' && m.status === 'active' && m.proUnlimitedAccess
-                ? '<span class="badge badge-success">⭐ Pro Ilimitado</span>'
-                : '');
-        const showProToggle = isOwner && g.planTier === 'pro' && m.status === 'active' && m.memberRole !== 'owner';
+        const subscriberBadge = m.memberPlanTier && m.memberPlanTier !== 'free'
+            ? '<span class="badge badge-primary">⭐ Assinante</span>'
+            : '';
         return `
             <div class="list-row">
                 <div>
                     <strong>${escapeHtml(m.name)}</strong>
                     <span class="badge ${badgeClass}">${escapeHtml(statusLabel)}</span>
-                    ${proBadge}
+                    ${subscriberBadge}
                     <div class="muted" style="font-size:0.76rem;">${escapeHtml(m.credentials || m.email)}</div>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                    ${showProToggle
-                        ? (m.proUnlimitedAccess
-                            ? `<button type="button" class="btn-outline btn-sm" data-toggle-pro-seat="false" data-member-id="${escapeHtml(m.membershipId)}">Remover Ilimitado</button>`
-                            : `<button type="button" class="btn-primary btn-sm" data-toggle-pro-seat="true" data-member-id="${escapeHtml(m.membershipId)}">⭐ Liberar Ilimitado</button>`)
-                        : ''}
                     ${canManage && m.status === 'pending'
                         ? `<button type="button" class="btn-success btn-sm" data-member-action="active" data-member-id="${escapeHtml(m.membershipId)}">Aprovar</button>`
                         : ''}
@@ -551,24 +523,6 @@ function renderTeamAndInvites(detail) {
             </div>
         `;
     }).join('');
-
-    $('membersList').querySelectorAll('[data-toggle-pro-seat]').forEach((b) => {
-        b.addEventListener('click', async () => {
-            const enable = b.dataset.toggleProSeat === 'true';
-            try {
-                await apiRequest(`/api/groups/${state.activeGroupId}/members/${b.dataset.memberId}`, {
-                    method: 'PATCH',
-                    body: { proUnlimitedAccess: enable }
-                });
-                showToast(enable
-                    ? '⭐ Acesso Pro ilimitado liberado para este membro!'
-                    : 'Acesso Pro ilimitado removido — vaga liberada para escolha.');
-                await selectGroup(state.activeGroupId);
-            } catch (err) {
-                showToast(`❌ ${err.message}`);
-            }
-        });
-    });
 
     $('membersList').querySelectorAll('[data-member-action]').forEach((b) => {
         b.addEventListener('click', async () => {
@@ -2195,7 +2149,7 @@ async function handleBillingReturnFromUrl() {
                 ? ` Válido até ${formatShortDateBR(res.currentPeriodEnd)}.`
                 : '';
             const msg = res.preapprovalId
-                ? `⭐ Assinatura mensal automática ativada! Plano ${res.plan?.name || res.planTier} liberado.${untilHint}`
+                ? `⭐ Assinatura automática ativada! Plano ${res.plan?.name || res.planTier} liberado.${untilHint}`
                 : `⭐ Pagamento aprovado! Plano ${res.plan?.name || res.planTier} liberado.${untilHint}`;
             showToast(msg);
         } else if (res.pending) {
@@ -2251,19 +2205,33 @@ async function openPlansModal() {
     const pendingBar = $('plansPendingBar');
     const recurringBar = $('plansRecurringBar');
     const refundBar = $('plansRefundBar');
+    const perksBox = $('plansPaidPerksBox');
 
     if (banner) {
         let validUntilText = '';
         if (data.subscription?.current_period_end && currentId !== 'free') {
             validUntilText = ` Válido até ${formatShortDateBR(data.subscription.current_period_end)}.`;
         }
+        const planTitle = data.currentPlan?.name || currentId;
         if (mpConfigured) {
-            banner.innerHTML = `<span><strong>Checkout Seguro via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''}:</strong> Escolha <strong>Assinatura Automática Mensal</strong> ou pagamento de <strong>30 dias avulso (PIX com liberação imediata, Cartão ou Boleto)</strong>. Pagando antes de vencer, os +30 dias somam ao prazo restante.${escapeHtml(validUntilText)}</span>`;
+            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Pagamento seguro via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''} — escolha <strong>Assinatura Automática</strong> ou <strong>Avulso (PIX / Cartão / Boleto)</strong>.</span>`;
         } else if (data.sandboxMode) {
-            banner.innerHTML = '<span><strong>Modo Sandbox Ativo:</strong> Em ambiente de testes você pode alternar entre os planos para validar permissões e limites.</span>';
+            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Modo Sandbox ativo para testar limites.</span>`;
         } else {
-            banner.innerHTML = '<span><strong>Planos e Segurança:</strong> Alterações para planos pagos exigem confirmação no Mercado Pago (bloqueado contra upgrades não autorizados).</span>';
+            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Upgrades para planos pagos exigem confirmação no Mercado Pago.</span>`;
         }
+    }
+
+    if (perksBox) {
+        const sharedFeatures = Array.isArray(data.paidFeatures) && data.paidFeatures.length > 0
+            ? data.paidFeatures
+            : (data.plans.find((p) => p.id !== 'free')?.features || []);
+        perksBox.innerHTML = `
+            <div class="plans-perks-title">✨ Todos os planos pagos (Mensal, Semestral e Anual) liberam os mesmos recursos:</div>
+            <div class="plans-perks-grid">
+                ${sharedFeatures.map((feat) => `<div>✓ ${escapeHtml(feat)}</div>`).join('')}
+            </div>
+        `;
     }
 
     if (pendingBar) {
@@ -2274,8 +2242,8 @@ async function openPlansModal() {
             const isRecurringPend = data.pendingCheckout.billing_mode === 'recurring';
             if (pendText) {
                 pendText.innerHTML = isRecurringPend
-                    ? `⏳ Há uma assinatura mensal automática iniciada para <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando autorização no Mercado Pago.`
-                    : `⏳ Há um pagamento iniciado para <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando confirmação (PIX/Boleto).`;
+                    ? `⏳ Assinatura automática do plano <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando autorização no Mercado Pago.`
+                    : `⏳ Pagamento do plano <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando confirmação (PIX/Boleto).`;
             }
             if (pendBtn) {
                 pendBtn.dataset.checkoutId = data.pendingCheckout.id;
@@ -2296,7 +2264,7 @@ async function openPlansModal() {
                         } else if (confirmRes.pending) {
                             showToast('⏳ Pagamento ainda pendente no Mercado Pago. Tente novamente em instantes após concluir.');
                         } else {
-                            showToast('ℹ️ Checkout anterior foi encerrado ou recusado. Você pode iniciar um novo pagamento.');
+                            showToast('ℹ️ Checkout anterior encerrado ou recusado. Você pode iniciar um novo pagamento.');
                             await openPlansModal();
                         }
                     } catch (err) {
@@ -2318,13 +2286,13 @@ async function openPlansModal() {
         const recBtn = $('btnCancelRecurringPlan');
         if (mpConfigured && data.activeRecurring) {
             if (recText) {
-                recText.innerHTML = `🔄 <strong>Renovação automática mensal ativa</strong> para <strong>${escapeHtml(data.activeRecurring.planName)}</strong> (próximo vencimento em ${escapeHtml(formatShortDateBR(data.activeRecurring.nextBillingAt))}).`;
+                recText.innerHTML = `🔄 <strong>Renovação automática ativa</strong> para o plano <strong>${escapeHtml(data.activeRecurring.planName)}</strong> (próxima cobrança prevista em ${escapeHtml(formatShortDateBR(data.activeRecurring.nextBillingAt))}).`;
             }
             if (recBtn) {
                 recBtn.onclick = () => {
                     openConfirmBillingDialog({
                         title: 'Cancelar Renovação Automática',
-                        message: `Deseja cancelar a cobrança mensal automática do plano ${data.activeRecurring.planName}? Você continuará com acesso completo até ${formatShortDateBR(data.activeRecurring.nextBillingAt)}.`,
+                        message: `Deseja cancelar a renovação automática do plano ${data.activeRecurring.planName}? Você continuará com acesso ilimitado até ${formatShortDateBR(data.activeRecurring.nextBillingAt)}.`,
                         confirmLabel: 'Cancelar Renovação',
                         onConfirm: async () => {
                             const res = await apiRequest('/api/billing/cancel-recurring', { method: 'POST' });
@@ -2351,13 +2319,13 @@ async function openPlansModal() {
                 currency: 'BRL'
             });
             if (refText) {
-                refText.innerHTML = `🛡️ <strong>Direito de Arrependimento (Art. 49 CDC - 7 dias):</strong> estorno integral de <strong>${escapeHtml(amountBRL)}</strong> (${escapeHtml(refundSub.planName)}) disponível até ${escapeHtml(formatShortDateBR(refundSub.refundDeadline))}.`;
+                refText.innerHTML = `🛡️ <strong>Direito de Arrependimento (CDC - 7 dias):</strong> estorno integral de <strong>${escapeHtml(amountBRL)}</strong> (Plano ${escapeHtml(refundSub.planName)}) disponível até ${escapeHtml(formatShortDateBR(refundSub.refundDeadline))}.`;
             }
             if (refBtn) {
                 refBtn.onclick = () => {
                     openConfirmBillingDialog({
                         title: 'Solicitar Estorno Integral (CDC - 7 dias)',
-                        message: `Confirmar o estorno integral de ${amountBRL} referente ao plano ${refundSub.planName}? A devolução será enviada automaticamente pelo Mercado Pago e seu acesso voltará ao plano Gratuito (ou período anterior válido).`,
+                        message: `Confirmar o estorno integral de ${amountBRL} referente ao plano ${refundSub.planName}? A devolução será enviada pelo Mercado Pago e sua conta voltará ao plano Grátis (ou período anterior válido).`,
                         confirmLabel: 'Confirmar Estorno Integral',
                         onConfirm: async () => {
                             const res = await apiRequest('/api/billing/refund', {
@@ -2385,17 +2353,39 @@ async function openPlansModal() {
         const isCurrent = p.id === currentId;
         const blockedPaid = !mpConfigured && !data.sandboxMode && !isCurrent && p.id !== 'free';
         const isRecurringOnPlan = Boolean(data.activeRecurring && data.activeRecurring.planTier === p.id);
+        const days = Number(p.durationDays || 30);
+        const priceMain = String(p.priceLabel || '').replace(/\/mês$/i, '');
+
+        let cardBullets = '';
+        if (p.id === 'free') {
+            cardBullets = `
+                <ul>
+                    <li>1 grupo próprio, até 5 pessoas</li>
+                    <li>Até 2 leitos ativos no grupo</li>
+                    <li>Até 2 evoluções e 2 edições</li>
+                    <li>Calculadoras básicas e Sífilis MS</li>
+                </ul>
+            `;
+        } else {
+            cardBullets = `
+                <ul>
+                    <li>✓ Todos os recursos liberados</li>
+                    <li>✓ Assinatura individual</li>
+                    <li>✓ Pagando antes, soma +${days} dias</li>
+                </ul>
+            `;
+        }
 
         let actionsHtml = '';
         if (mpConfigured && p.id !== 'free') {
             const recurringBtnLabel = isRecurringOnPlan
-                ? '✅ Assinatura Automática Ativa'
-                : '🔄 Assinar Automático (Mensal)';
+                ? '✅ Recorrência Ativa'
+                : '🔄 Assinar Automático';
             const oneTimeBtnLabel = isCurrent
-                ? '➕ Renovar +30 dias (PIX / Avulso)'
-                : '💳 Pagar 30 dias (PIX / Avulso)';
+                ? `➕ Renovar +${days}d (Avulso)`
+                : `⚡ PIX / Cartão (${days}d)`;
             actionsHtml = `
-                <div style="display:flex;flex-direction:column;gap:6px;">
+                <div class="plan-actions">
                     <button type="button" class="btn-primary btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="recurring" ${isRecurringOnPlan ? 'disabled' : ''}>
                         ${recurringBtnLabel}
                     </button>
@@ -2406,24 +2396,35 @@ async function openPlansModal() {
             `;
         } else {
             const btnLabel = isCurrent
-                ? 'Ativo'
+                ? 'Plano Atual'
                 : (blockedPaid
                     ? 'Pagamento em ativação'
-                    : (data.sandboxMode ? 'Testar este Plano (Sandbox)' : 'Voltar para Gratuito'));
+                    : (data.sandboxMode ? 'Testar Plano (Sandbox)' : 'Voltar para Grátis'));
             actionsHtml = `
-                <button type="button" class="${isCurrent ? 'btn-outline' : 'btn-primary'} btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="one_time" ${isCurrent || blockedPaid ? 'disabled' : ''}>
-                    ${btnLabel}
-                </button>
+                <div class="plan-actions">
+                    <button type="button" class="${isCurrent ? 'btn-outline' : 'btn-primary'} btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="one_time" ${isCurrent || blockedPaid ? 'disabled' : ''}>
+                        ${btnLabel}
+                    </button>
+                </div>
             `;
         }
 
+        const badgeClass = isCurrent
+            ? 'badge-success'
+            : (p.id === 'free' ? 'badge-warning' : 'badge-primary');
+
         return `
-            <div class="plan-card ${isCurrent ? 'current' : ''}">
-                <div>
-                    <span class="badge ${isCurrent ? 'badge-success' : 'badge-primary'}">${isCurrent ? 'Plano Atual' : escapeHtml(p.badge)}</span>
-                    <h3 style="margin:8px 0 4px 0;border:none;padding:0;">${escapeHtml(p.name)}</h3>
-                    <div style="font-size:1.35rem;font-weight:800;margin-bottom:10px;">${escapeHtml(p.priceLabel)}</div>
-                    <ul>${p.features.map((f) => `<li>${escapeHtml(f)}</li>`).join('')}</ul>
+            <div class="plan-card ${p.featured ? 'featured' : ''} ${isCurrent ? 'current' : ''}">
+                <div class="plan-card-head">
+                    <span class="badge ${badgeClass}" style="align-self:flex-start;">${isCurrent ? '✓ Plano Atual' : escapeHtml(p.badge)}</span>
+                    <h3 class="plan-title">${escapeHtml(p.name)}</h3>
+                    <div class="plan-price-row">
+                        <span class="plan-price-value">${escapeHtml(priceMain)}</span>
+                        <span class="plan-price-unit">/mês</span>
+                    </div>
+                    <div class="plan-cycle-note">${escapeHtml(p.billingSummary || '')}</div>
+                    ${p.savingsLabel ? `<span class="plan-savings-pill">${escapeHtml(p.savingsLabel)}</span>` : ''}
+                    ${cardBullets}
                 </div>
                 ${actionsHtml}
             </div>
@@ -2453,7 +2454,7 @@ async function openPlansModal() {
                 });
                 if (res.mode === 'mercadopago' && res.checkoutUrl) {
                     showToast(billingMode === 'recurring'
-                        ? '🔄 Abrindo assinatura mensal no Mercado Pago...'
+                        ? '🔄 Abrindo assinatura automática no Mercado Pago...'
                         : '💳 Abrindo checkout seguro do Mercado Pago...');
                     window.location.href = res.checkoutUrl;
                     return;
@@ -2488,11 +2489,11 @@ function openProfilePage() {
         student: '🎓 Estudante / Interno(a)',
         nurse: '💉 Enfermeiro(a)'
     };
-    const planNames = { free: 'Gratuito', pro: 'Médico Pro', ward: 'Centro Neo' };
+    const planNames = { free: 'Grátis', monthly: 'Mensal', semiannual: 'Semestral', annual: 'Anual', pro: 'Mensal', ward: 'Anual' };
 
     $('profRoleBadge').textContent = roleTitles[u.roleType] || u.roleType;
     $('profDbBadge').textContent = state.dbMode === 'neon_postgres' ? '🟢 Neon PostgreSQL' : '🧪 Memória (Testes)';
-    $('profPlanName').textContent = planNames[u.planTier] || 'Gratuito';
+    $('profPlanName').textContent = planNames[u.planTier] || 'Grátis';
 
     $('profName').value = u.name || '';
     $('profEmail').value = u.email || '';

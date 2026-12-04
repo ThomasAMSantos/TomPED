@@ -119,7 +119,6 @@
                 <div id="invitesList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px;"></div>
 
                 <h3>Membros do Grupo</h3>
-                <div id="proSeatSummaryBox" class="banner banner-info hidden" style="margin-bottom:12px;font-size:0.84rem;"></div>
                 <div id="membersList" style="display:flex;flex-direction:column;gap:8px;"></div>
             </div>
 
@@ -1585,28 +1584,35 @@
 </dialog>
 
 <!-- MODAL: PLANOS E MENSALIDADE -->
-<dialog id="plansModal" class="modal-dialog" style="max-width:860px;">
+<dialog id="plansModal" class="modal-dialog plans-modal-dialog">
     <div class="modal-header">
-        <h3>Planos e Assinatura (SaaS)</h3>
+        <div>
+            <h3>Planos e Assinatura</h3>
+            <p class="muted" style="margin:3px 0 0 0;font-size:0.82rem;">Assinatura individual • Todos os planos pagos liberam exatamente os mesmos recursos ilimitados.</p>
+        </div>
         <button type="button" class="btn-outline btn-sm" data-close-dialog="plansModal">✕</button>
     </div>
-    <div class="modal-body">
-        <div id="plansSandboxBanner" class="banner banner-info" style="margin-bottom:14px;">
-            <span><strong>Modo Sandbox Local:</strong> você pode alternar entre os planos abaixo sem cobrança real para testar os limites de grupos/pacientes e a estrutura de assinatura.</span>
+    <div class="modal-body plans-modal-body">
+        <div id="plansSandboxBanner" class="banner banner-info">
+            <span><strong>Planos TomPED:</strong> carregando informações da sua assinatura...</span>
         </div>
-        <div id="plansPendingBar" class="banner banner-warning hidden" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div id="plansPendingBar" class="banner banner-warning hidden">
             <span id="plansPendingText"></span>
             <button type="button" class="btn-outline btn-sm" id="btnVerifyPendingMpPayment">🔄 Verificar Pagamento Agora</button>
         </div>
-        <div id="plansRecurringBar" class="banner banner-info hidden" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div id="plansRecurringBar" class="banner banner-info hidden">
             <span id="plansRecurringText"></span>
             <button type="button" class="btn-outline btn-sm" id="btnCancelRecurringPlan">⏹️ Cancelar Renovação Automática</button>
         </div>
-        <div id="plansRefundBar" class="banner banner-warning hidden" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div id="plansRefundBar" class="banner banner-warning hidden">
             <span id="plansRefundText"></span>
             <button type="button" class="btn-danger btn-sm" id="btnRefundWithin7Days">↩️ Solicitar Estorno (7 dias)</button>
         </div>
+        <div id="plansPaidPerksBox" class="plans-perks-card"></div>
         <div id="plansGrid" class="plans-grid"></div>
+        <div id="plansFooterNote" class="plans-footer-note">
+            <span>🛡️ Compra protegida: direito de arrependimento com estorno integral direto pelo site em até 7 dias corridos (Art. 49 do CDC). Pagando antecipado, os dias somam ao seu prazo atual.</span>
+        </div>
     </div>
 </dialog>
 

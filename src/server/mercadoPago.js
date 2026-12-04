@@ -184,6 +184,7 @@ async function createCheckoutPreference({
 }) {
     const cleanBaseUrl = String(baseUrl || '').replace(/\/+$/, '');
     const unitPrice = Number((plan.priceCents / 100).toFixed(2));
+    const durationDays = Number(plan.durationDays || 30);
     const backUrls = {
         success: `${cleanBaseUrl}/?billing=success&plan=${encodeURIComponent(plan.id)}&checkout_id=${encodeURIComponent(checkoutId)}`,
         pending: `${cleanBaseUrl}/?billing=pending&plan=${encodeURIComponent(plan.id)}&checkout_id=${encodeURIComponent(checkoutId)}`,
@@ -194,8 +195,8 @@ async function createCheckoutPreference({
         items: [
             {
                 id: `tomped_${plan.id}`,
-                title: `TomPED Neonatologia - ${plan.name} (30 dias)`,
-                description: `Acesso mensal ao plano ${plan.name} na plataforma TomPED`,
+                title: `TomPED Neonatologia - Plano ${plan.name} (${durationDays} dias)`,
+                description: plan.billingSummary || `Acesso ao plano ${plan.name} na plataforma TomPED`,
                 category_id: 'services',
                 quantity: 1,
                 currency_id: 'BRL',
@@ -313,12 +314,12 @@ async function createPreapprovalSubscription({
     ).trim().toLowerCase();
 
     const payload = {
-        reason: `TomPED Neonatologia - ${plan.name} (Mensal Automático)`,
+        reason: `TomPED Neonatologia - Plano ${plan.name} (Renovação Automática)`,
         external_reference: checkoutId,
         payer_email: resolvedEmail,
         auto_recurring: {
-            frequency: 1,
-            frequency_type: 'months',
+            frequency: Number(plan.mpFrequency || 1),
+            frequency_type: plan.mpFrequencyType || 'months',
             transaction_amount: unitPrice,
             currency_id: 'BRL'
         },

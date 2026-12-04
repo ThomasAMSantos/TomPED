@@ -308,10 +308,10 @@ test('Fluxo completo: CRM/RQE, Matrícula, Convite, Peso de Ontem, Edição Mesm
     const upgradeRes = await reqJson('/api/billing/checkout', {
         method: 'POST',
         cookie: docCookie,
-        body: { planTier: 'ward' }
+        body: { planTier: 'annual' }
     });
     assert.equal(upgradeRes.status, 200);
-    assert.equal(upgradeRes.data.plan.id, 'ward');
+    assert.equal(upgradeRes.data.plan.id, 'annual');
 
     // 15. Admissão completa em página dedicada com 1ª evolução incluída
     const fullAdmRes = await reqJson(`/api/groups/${groupId}/patients`, {
@@ -647,7 +647,9 @@ test('Automações clínicas (HIV, Hep B, Hipoglicemia, Sepse, Coraçãozinho, D
     assert.ok(authTplText.includes('btnOpenDeleteGroup'));
     assert.ok(authTplText.includes('btnOpenLeaveGroup'));
     assert.ok(authTplText.includes('leaveGroupModal'));
-    assert.ok(authTplText.includes('proSeatSummaryBox'));
+    assert.ok(authTplText.includes('plansModal'));
+    assert.ok(authTplText.includes('plansPaidPerksBox'));
+    assert.ok(!authTplText.includes('proSeatSummaryBox'));
     assert.ok(authTplText.includes('deleteGroupModal'));
 
     // Exclusão de grupo pelo criador preservando histórico no banco (LGPD)
@@ -722,7 +724,7 @@ test('Automações clínicas (HIV, Hep B, Hipoglicemia, Sepse, Coraçãozinho, D
     assert.equal(billingAfterDelete.data.usage.ownedGroups, 0);
 });
 
-test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', async () => {
+test('Regras de limites dos planos Grátis, Mensal, Semestral e Anual (assinatura individual)', async () => {
     const docReg = await registerAndActivate({
         roleType: 'doctor',
         name: 'Dr. Marcos Planos',
@@ -735,7 +737,7 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
     });
     const docCookie = docReg.cookie;
 
-    // 1. Verificar tabela de limites em /api/billing/plans
+    // 1. Verificar tabela de limites em /api/billing/plans (Grátis, Mensal, Semestral, Anual)
     const plansRes = await reqJson('/api/billing/plans', { cookie: docCookie });
     assert.equal(plansRes.status, 200);
     const byId = Object.fromEntries(plansRes.data.plans.map((p) => [p.id, p]));
@@ -745,17 +747,22 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
     assert.equal(byId.free.maxEvolutionsPerPatient, 2);
     assert.equal(byId.free.maxEditsPerEvolution, 2);
 
-    assert.equal(byId.pro.maxOwnedGroups, 2);
-    assert.equal(byId.pro.maxMembersPerGroup, 50);
-    assert.equal(byId.pro.maxActivePatientsPerGroup, 50);
-    assert.equal(byId.pro.maxEvolutionsPerPatient, null);
-    assert.equal(byId.pro.maxEditsPerEvolution, null);
+    assert.equal(byId.monthly.priceCents, 3490);
+    assert.equal(byId.monthly.durationDays, 30);
+    assert.equal(byId.semiannual.monthlyEquivalentCents, 2490);
+    assert.equal(byId.semiannual.priceCents, 14940);
+    assert.equal(byId.semiannual.durationDays, 180);
+    assert.equal(byId.annual.monthlyEquivalentCents, 1990);
+    assert.equal(byId.annual.priceCents, 23880);
+    assert.equal(byId.annual.durationDays, 365);
 
-    assert.equal(byId.ward.maxOwnedGroups, null);
-    assert.equal(byId.ward.maxMembersPerGroup, null);
-    assert.equal(byId.ward.maxActivePatientsPerGroup, null);
-    assert.equal(byId.ward.maxEvolutionsPerPatient, null);
-    assert.equal(byId.ward.maxEditsPerEvolution, null);
+    for (const paidId of ['monthly', 'semiannual', 'annual']) {
+        assert.equal(byId[paidId].maxOwnedGroups, null);
+        assert.equal(byId[paidId].maxMembersPerGroup, null);
+        assert.equal(byId[paidId].maxActivePatientsPerGroup, null);
+        assert.equal(byId[paidId].maxEvolutionsPerPatient, null);
+        assert.equal(byId[paidId].maxEditsPerEvolution, null);
+    }
 
     // 2. Plano Gratuito: máximo 1 grupo próprio
     const g1Res = await reqJson('/api/groups', {
@@ -921,71 +928,70 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
     assert.equal(evoRow.maxEditsPerEvolution, 2);
     assert.equal(evoRow.canEditToday, false);
 
-    // 6. Upgrade para Médico / Preceptor Pro: 2 grupos, 50 pessoas, 50 leitos, dono + 2 membros escolhidos (contando todos os grupos) ilimitados
-    const upPro = await reqJson('/api/billing/checkout', {
+    // 6. Upgrade para plano Mensal (R$ 34,90): tudo ilimitado para o assinante; assinatura é individual (sem membro escolhido)
+    const upMonthly = await reqJson('/api/billing/checkout', {
         method: 'POST',
         cookie: docCookie,
-        body: { planTier: 'pro' }
+        body: { planTier: 'monthly' }
     });
-    assert.equal(upPro.status, 200);
-    assert.equal(upPro.data.plan.maxProUnlimitedMembers, 2);
+    assert.equal(upMonthly.status, 200);
+    assert.equal(upMonthly.data.plan.id, 'monthly');
+    assert.equal(upMonthly.data.plan.maxOwnedGroups, null);
 
-    const g2ProRes = await reqJson('/api/groups', {
+    // Dentre os planos pagos (Mensal, Semestral, Anual), grupos/leitos/membros ficam todos ilimitados igualmente
+    const g2PaidRes = await reqJson('/api/groups', {
         method: 'POST',
         cookie: docCookie,
-        body: { name: 'Pro Ala 2' }
+        body: { name: 'Ala Paga 2' }
     });
-    assert.equal(g2ProRes.status, 201);
-    const g2Id = g2ProRes.data.group.id;
-
-    const g3ProBlocked = await reqJson('/api/groups', {
+    assert.equal(g2PaidRes.status, 201);
+    const g3PaidRes = await reqJson('/api/groups', {
         method: 'POST',
         cookie: docCookie,
-        body: { name: 'Pro Ala 3' }
+        body: { name: 'Ala Paga 3' }
     });
-    assert.equal(g3ProBlocked.status, 402);
-    assert.equal(g3ProBlocked.data.code, 'PLAN_LIMIT_REACHED');
+    assert.equal(g3PaidRes.status, 201);
 
-    // Agora a 6ª pessoa consegue entrar no grupo 1 (limite Pro = 50 por grupo)
-    const acc6Pro = await reqJson(`/api/invites/${invToken}/accept`, {
+    // Agora a 6ª pessoa consegue entrar no grupo 1 (membros ilimitados no grupo pago)
+    const acc6Paid = await reqJson(`/api/invites/${invToken}/accept`, {
         method: 'POST',
         cookie: memberCookies[4]
     });
-    assert.equal(acc6Pro.status, 200);
+    assert.equal(acc6Paid.status, 200);
 
-    // Dono Pro tem evoluções e edições ilimitadas desde já
+    // Assinante tem evoluções e edições ilimitadas desde já
     const proPatId = pat3AfterAlta.data.patient.id;
     const proEvo1 = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: docCookie,
-        body: { pesoHoje: 3100, evolucao: 'Pro Evo 1', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3100, evolucao: 'Assinante Evo 1', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(proEvo1.status, 201);
     const proEvo2 = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: docCookie,
-        body: { pesoHoje: 3110, evolucao: 'Pro Evo 2', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3110, evolucao: 'Assinante Evo 2', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(proEvo2.status, 201);
     const proEvo3Doc = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: docCookie,
-        body: { pesoHoje: 3120, evolucao: 'Pro Evo 3 dono ilimitado', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3120, evolucao: 'Assinante Evo 3 ilimitado', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(proEvo3Doc.status, 201);
 
     const proEditOwner3 = await reqJson(`/api/evolutions/${freeEvo2Id}`, {
         method: 'PATCH',
         cookie: docCookie,
-        body: { pesoHoje: 3080, evolucao: 'Editado após upgrade p/ Pro pelo dono', exameFisico: 'Normal', conduta: 'Alta' }
+        body: { pesoHoje: 3080, evolucao: 'Editado após upgrade pelo dono', exameFisico: 'Normal', conduta: 'Alta' }
     });
     assert.equal(proEditOwner3.status, 200);
 
-    // Membro comum no grupo Pro (sem assento escolhido) fica limitado a 2 evoluções/paciente e 2 edições/evolução
+    // Membro no plano Grátis dentro do grupo pago continua limitado a 2 evoluções/paciente e 2 edições/evolução (assinatura individual!)
     const m0Evo1 = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: memberCookies[0],
-        body: { pesoHoje: 3121, evolucao: 'Membro comum evo 1', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3121, evolucao: 'Membro gratuito evo 1', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(m0Evo1.status, 201);
     const m0Evo1Id = m0Evo1.data.evolution.id;
@@ -993,14 +999,14 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
     const m0Evo2 = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: memberCookies[0],
-        body: { pesoHoje: 3122, evolucao: 'Membro comum evo 2', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3122, evolucao: 'Membro gratuito evo 2', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(m0Evo2.status, 201);
 
     const m0Evo3Blocked = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: memberCookies[0],
-        body: { pesoHoje: 3123, evolucao: 'Membro comum evo 3 bloqueada', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3123, evolucao: 'Membro gratuito evo 3 bloqueada', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(m0Evo3Blocked.status, 402);
     assert.equal(m0Evo3Blocked.data.code, 'PLAN_LIMIT_REACHED');
@@ -1009,101 +1015,69 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
         const okEdit = await reqJson(`/api/evolutions/${m0Evo1Id}`, {
             method: 'PATCH',
             cookie: memberCookies[0],
-            body: { pesoHoje: 3121 + i, evolucao: `Membro comum edit ${i}`, exameFisico: 'Normal', conduta: 'Manter' }
+            body: { pesoHoje: 3121 + i, evolucao: `Membro gratuito edit ${i}`, exameFisico: 'Normal', conduta: 'Manter' }
         });
         assert.equal(okEdit.status, 200);
     }
     const m0Edit3Blocked = await reqJson(`/api/evolutions/${m0Evo1Id}`, {
         method: 'PATCH',
         cookie: memberCookies[0],
-        body: { pesoHoje: 3129, evolucao: 'Membro comum edit 3 bloqueada', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3129, evolucao: 'Membro gratuito edit 3 bloqueada', exameFisico: 'Normal', conduta: 'Manter' }
     });
     assert.equal(m0Edit3Blocked.status, 402);
     assert.equal(m0Edit3Blocked.data.code, 'PLAN_LIMIT_REACHED');
 
-    // Dono escolhe até 2 membros com acesso ilimitado (contando todos os grupos do dono!)
-    const g2Inv = await reqJson(`/api/groups/${g2Id}/invites`, {
-        method: 'POST',
-        cookie: docCookie,
-        body: { assignedRole: 'student', label: 'Ala 2' }
-    });
-    assert.equal(g2Inv.status, 201);
-    const accG2M1 = await reqJson(`/api/invites/${g2Inv.data.invite.token}/accept`, {
-        method: 'POST',
-        cookie: memberCookies[1]
-    });
-    assert.equal(accG2M1.status, 200);
-
+    // Antiga escolha manual de membro ("proUnlimitedAccess") não existe mais e é rejeitada
     const g1DetailPre = await reqJson(`/api/groups/${g1Id}`, { cookie: docCookie });
-    const g2DetailPre = await reqJson(`/api/groups/${g2Id}`, { cookie: docCookie });
+    assert.equal(g1DetailPre.data.group.proSeatUsage, undefined);
     const g1Students = g1DetailPre.data.members.filter((m) => m.memberRole !== 'owner');
-    const g2Member1 = g2DetailPre.data.members.find((m) => m.memberRole !== 'owner');
     const mem0Id = g1Students[0].membershipId;
-    const mem2Id = g1Students[2].membershipId;
-    const mem3Id = g1Students[3].membershipId;
 
-    // 1º assento no grupo 1 (member[0])
-    const grantSeat1 = await reqJson(`/api/groups/${g1Id}/members/${mem0Id}`, {
+    const seatRemovedAttempt = await reqJson(`/api/groups/${g1Id}/members/${mem0Id}`, {
         method: 'PATCH',
         cookie: docCookie,
         body: { proUnlimitedAccess: true }
     });
-    assert.equal(grantSeat1.status, 200);
-    assert.equal(grantSeat1.data.proUnlimitedAccess, true);
+    assert.equal(seatRemovedAttempt.status, 400);
 
-    // Agora member[0] passa a ter evoluções e edições ilimitadas igual ao dono!
-    const m0Evo3AfterGrant = await reqJson(`/api/patients/${proPatId}/evolutions`, {
+    // Quando o próprio member[0] assina seu plano (Semestral R$ 24,90/mês), ELE passa a ter evoluções/edições ilimitadas!
+    const mem0SelfPlan = await reqJson('/api/billing/checkout', {
         method: 'POST',
         cookie: memberCookies[0],
-        body: { pesoHoje: 3130, evolucao: 'Membro escolhido Pro evo 3 liberada', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { planTier: 'semiannual' }
     });
-    assert.equal(m0Evo3AfterGrant.status, 201);
+    assert.equal(mem0SelfPlan.status, 200);
+    assert.equal(mem0SelfPlan.data.plan.id, 'semiannual');
 
-    const m0Edit3AfterGrant = await reqJson(`/api/evolutions/${m0Evo1Id}`, {
+    const m0Evo3AfterOwnPlan = await reqJson(`/api/patients/${proPatId}/evolutions`, {
+        method: 'POST',
+        cookie: memberCookies[0],
+        body: { pesoHoje: 3130, evolucao: 'Assinante proprio evo 3 liberada', exameFisico: 'Normal', conduta: 'Manter' }
+    });
+    assert.equal(m0Evo3AfterOwnPlan.status, 201);
+
+    const m0Edit3AfterOwnPlan = await reqJson(`/api/evolutions/${m0Evo1Id}`, {
         method: 'PATCH',
         cookie: memberCookies[0],
-        body: { pesoHoje: 3131, evolucao: 'Membro escolhido Pro edit 3 liberada', exameFisico: 'Normal', conduta: 'Manter' }
+        body: { pesoHoje: 3131, evolucao: 'Assinante proprio edit 3 liberada', exameFisico: 'Normal', conduta: 'Manter' }
     });
-    assert.equal(m0Edit3AfterGrant.status, 200);
+    assert.equal(m0Edit3AfterOwnPlan.status, 200);
 
-    // 2º assento no grupo 2 (member[1] em OUTRO grupo do mesmo dono -> total global = 2/2)
-    const grantSeat2 = await reqJson(`/api/groups/${g2Id}/members/${g2Member1.membershipId}`, {
-        method: 'PATCH',
-        cookie: docCookie,
-        body: { proUnlimitedAccess: true }
+    // Mesmo que o dono do grupo esteja no plano Grátis, outro médico assinante (Anual) que participa do grupo mantém evoluções/edições ilimitadas!
+    const mem1SelfPlan = await reqJson('/api/billing/checkout', {
+        method: 'POST',
+        cookie: memberCookies[1],
+        body: { planTier: 'annual' }
     });
-    assert.equal(grantSeat2.status, 200);
+    assert.equal(mem1SelfPlan.status, 200);
+    assert.equal(mem1SelfPlan.data.plan.id, 'annual');
 
-    const g1AfterTwoSeats = await reqJson(`/api/groups/${g1Id}`, { cookie: docCookie });
-    assert.equal(g1AfterTwoSeats.data.group.proSeatUsage.used, 2);
-    assert.equal(g1AfterTwoSeats.data.group.proSeatUsage.max, 2);
-    assert.equal(g1AfterTwoSeats.data.group.proSeatUsage.inOtherGroups, 1);
+    const mem1Detail = await reqJson(`/api/groups/${g1Id}`, { cookie: memberCookies[1] });
+    assert.equal(mem1Detail.data.group.myClinicalLimits.hasUnlimitedClinical, true);
+    const mem2Detail = await reqJson(`/api/groups/${g1Id}`, { cookie: memberCookies[2] });
+    assert.equal(mem2Detail.data.group.myClinicalLimits.hasUnlimitedClinical, false);
 
-    // 3º membro distinto no grupo 1 é bloqueado pois já existem 2 contando todos os grupos
-    const seat3Blocked = await reqJson(`/api/groups/${g1Id}/members/${mem2Id}`, {
-        method: 'PATCH',
-        cookie: docCookie,
-        body: { proUnlimitedAccess: true }
-    });
-    assert.equal(seat3Blocked.status, 402);
-    assert.equal(seat3Blocked.data.code, 'PLAN_LIMIT_REACHED');
-
-    // Dono tira acesso do member[0] e escolhe member[2] no lugar ("tirar e escolher novamente")
-    const revokeSeat1 = await reqJson(`/api/groups/${g1Id}/members/${mem0Id}`, {
-        method: 'PATCH',
-        cookie: docCookie,
-        body: { proUnlimitedAccess: false }
-    });
-    assert.equal(revokeSeat1.status, 200);
-
-    const grantSeat3 = await reqJson(`/api/groups/${g1Id}/members/${mem2Id}`, {
-        method: 'PATCH',
-        cookie: docCookie,
-        body: { proUnlimitedAccess: true }
-    });
-    assert.equal(grantSeat3.status, 200);
-
-    // Botão "Sair do Grupo": membro voluntariamente sai, some dos grupos ativos e libera o assento Pro
+    // Botão "Sair do Grupo": dono não sai, membro voluntariamente sai
     const ownerLeaveBlocked = await reqJson(`/api/groups/${g1Id}/leave`, {
         method: 'POST',
         cookie: docCookie
@@ -1119,40 +1093,26 @@ test('Regras de limites dos planos Gratuito, Pro e Centro de Neonatologia', asyn
     const groupsAfterLeave = await reqJson('/api/groups', { cookie: memberCookies[2] });
     assert.ok(!groupsAfterLeave.data.groups.some((g) => g.id === g1Id));
 
-    // Como member[2] saiu, vaga foi liberada na hora e dono pode escolher member[3]!
-    const grantAfterLeave = await reqJson(`/api/groups/${g1Id}/members/${mem3Id}`, {
-        method: 'PATCH',
-        cookie: docCookie,
-        body: { proUnlimitedAccess: true }
-    });
-    assert.equal(grantAfterLeave.status, 200);
-
-    // 7. Upgrade para Centro de Neonatologia: grupos, leitos, pessoas, evoluções e edições totalmente ilimitados
-    const upWard = await reqJson('/api/billing/checkout', {
+    // 7. Troca para plano Semestral/Anual mantém exatamente os mesmos recursos ilimitados
+    const upAnnual = await reqJson('/api/billing/checkout', {
         method: 'POST',
         cookie: docCookie,
-        body: { planTier: 'ward' }
+        body: { planTier: 'annual' }
     });
-    assert.equal(upWard.status, 200);
-
-    const g3Ward = await reqJson('/api/groups', {
-        method: 'POST',
-        cookie: docCookie,
-        body: { name: 'Centro Neo 3' }
-    });
-    assert.equal(g3Ward.status, 201);
+    assert.equal(upAnnual.status, 200);
+    assert.equal(upAnnual.data.plan.priceCents, 23880);
 
     const wardEvo5 = await reqJson(`/api/patients/${proPatId}/evolutions`, {
         method: 'POST',
         cookie: docCookie,
-        body: { pesoHoje: 3130, evolucao: 'Centro Neo Evo 5 sem limite', exameFisico: 'Normal', conduta: 'Alta' }
+        body: { pesoHoje: 3130, evolucao: 'Anual Evo 5 sem limite', exameFisico: 'Normal', conduta: 'Alta' }
     });
     assert.equal(wardEvo5.status, 201);
 
     const wardEdit4 = await reqJson(`/api/evolutions/${freeEvo2Id}`, {
         method: 'PATCH',
         cookie: docCookie,
-        body: { pesoHoje: 3085, evolucao: 'Editado após upgrade p/ Centro Neo', exameFisico: 'Normal', conduta: 'Alta' }
+        body: { pesoHoje: 3085, evolucao: 'Editado após upgrade p/ Anual', exameFisico: 'Normal', conduta: 'Alta' }
     });
     assert.equal(wardEdit4.status, 200);
 });
@@ -1432,7 +1392,7 @@ test('Segurança e Criptografia: AES-256-GCM no banco, rotação token_version, 
         delete process.env.BILLING_WEBHOOK_SECRET;
         const noSecretHook = await reqJson('/api/billing/webhook', {
             method: 'POST',
-            body: { userId, planTier: 'pro', status: 'active' }
+            body: { userId, planTier: 'monthly', status: 'active' }
         });
         assert.equal(noSecretHook.status, 503);
 
@@ -1440,14 +1400,14 @@ test('Segurança e Criptografia: AES-256-GCM no banco, rotação token_version, 
         const badSecretHook = await reqJson('/api/billing/webhook', {
             method: 'POST',
             headers: { 'x-webhook-secret': 'wrong-secret' },
-            body: { userId, planTier: 'pro', status: 'active' }
+            body: { userId, planTier: 'monthly', status: 'active' }
         });
         assert.equal(badSecretHook.status, 401);
 
         const okHook = await reqJson('/api/billing/webhook', {
             method: 'POST',
             headers: { 'x-webhook-secret': 'webhook-super-secret-xyz' },
-            body: { userId, planTier: 'pro', status: 'active' }
+            body: { userId, planTier: 'monthly', status: 'active' }
         });
         assert.equal(okHook.status, 200);
         assert.equal(okHook.data.received, true);
@@ -1470,7 +1430,7 @@ test('Segurança e Criptografia: AES-256-GCM no banco, rotação token_version, 
         const checkoutProd = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: newCookie,
-            body: { planTier: 'ward' }
+            body: { planTier: 'annual' }
         });
         assert.equal(checkoutProd.status, 402);
         assert.equal(checkoutProd.data.code, 'BILLING_GATEWAY_REQUIRED');
@@ -1553,27 +1513,28 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
             throw new Error(`Unexpected MP transport call: ${method} ${path}`);
         });
 
-        // 1. /api/billing/plans deve expor Mercado Pago ativo
+        // 1. /api/billing/plans deve expor Mercado Pago ativo com 4 planos (Grátis, Mensal, Semestral, Anual)
         const plansRes = await reqJson('/api/billing/plans', { cookie: userA.cookie });
         assert.equal(plansRes.status, 200);
         assert.equal(plansRes.data.paymentProvider?.id, 'mercadopago');
         assert.equal(plansRes.data.paymentProvider?.configured, true);
         assert.equal(plansRes.data.sandboxMode, false);
+        assert.deepEqual(plansRes.data.plans.map((p) => p.id), ['free', 'monthly', 'semiannual', 'annual']);
 
-        // 2. Criar preferência Checkout Pro para plano Pro (R$ 49,90)
-        const chkPro = await reqJson('/api/billing/checkout', {
+        // 2. Criar preferência Checkout Pro para plano Mensal (R$ 34,90)
+        const chkMonthly = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: userA.cookie,
-            body: { planTier: 'pro' }
+            body: { planTier: 'monthly' }
         });
-        assert.equal(chkPro.status, 200);
-        assert.equal(chkPro.data.mode, 'mercadopago');
-        assert.ok(chkPro.data.checkoutUrl.includes('sandbox.mercadopago.com.br'));
-        proCheckoutId = chkPro.data.checkoutId;
-        assert.equal(prefsCreated[0].body.items[0].unit_price, 49.9);
+        assert.equal(chkMonthly.status, 200);
+        assert.equal(chkMonthly.data.mode, 'mercadopago');
+        assert.ok(chkMonthly.data.checkoutUrl.includes('sandbox.mercadopago.com.br'));
+        proCheckoutId = chkMonthly.data.checkoutId;
+        assert.equal(prefsCreated[0].body.items[0].unit_price, 34.9);
         assert.equal(prefsCreated[0].body.items[0].currency_id, 'BRL');
 
-        // Usuário permanece Free antes da confirmação real de pagamento
+        // Usuário permanece Grátis antes da confirmação real de pagamento
         const prePlan = await reqJson('/api/billing/plans', { cookie: userA.cookie });
         assert.equal(prePlan.data.currentPlan.id, 'free');
         assert.equal(prePlan.data.pendingCheckout?.id, proCheckoutId);
@@ -1591,7 +1552,7 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
             id: 100002,
             status: 'pending',
             currency_id: 'BRL',
-            transaction_amount: 49.9,
+            transaction_amount: 34.9,
             external_reference: proCheckoutId,
             payment_method_id: 'pix'
         });
@@ -1599,7 +1560,7 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
             id: 100003,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 49.9,
+            transaction_amount: 34.9,
             external_reference: proCheckoutId,
             payment_method_id: 'pix',
             payer: { id: 987654321 }
@@ -1642,7 +1603,7 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
         });
         assert.equal(badSigHook.status, 401);
 
-        // 7. Webhook com assinatura HMAC-SHA256 válida ativa o plano Pro
+        // 7. Webhook com assinatura HMAC-SHA256 válida ativa o plano Mensal
         const tsNow = Math.floor(Date.now() / 1000);
         const goodSig = buildMpSignatureHeader({
             dataId: '100003',
@@ -1661,7 +1622,7 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
         assert.equal(okHook.status, 200);
         assert.equal(okHook.data.received, true);
         assert.equal(okHook.data.activated, true);
-        assert.equal(okHook.data.planTier, 'pro');
+        assert.equal(okHook.data.planTier, 'monthly');
 
         // 8. Reconfirmação / retorno de URL é idempotente (não duplica assinatura)
         const idempRes = await reqJson('/api/billing/confirm', {
@@ -1706,21 +1667,21 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
         const afterRefundPlans = await reqJson('/api/billing/plans', { cookie: userA.cookie });
         assert.equal(afterRefundPlans.data.currentPlan.id, 'free');
 
-        // 10. Segundo checkout (Centro Neo R$ 299) confirmado apenas por checkoutId (busca via external_reference)
-        const chkWard = await reqJson('/api/billing/checkout', {
+        // 10. Segundo checkout (Semestral R$ 149,40 = 6x R$ 24,90) confirmado apenas por checkoutId (busca via external_reference)
+        const chkSemiannual = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: userA.cookie,
-            body: { planTier: 'ward' }
+            body: { planTier: 'semiannual' }
         });
-        assert.equal(chkWard.status, 200);
-        wardCheckoutId = chkWard.data.checkoutId;
-        assert.equal(prefsCreated[1].body.items[0].unit_price, 299);
+        assert.equal(chkSemiannual.status, 200);
+        wardCheckoutId = chkSemiannual.data.checkoutId;
+        assert.equal(prefsCreated[1].body.items[0].unit_price, 149.4);
 
         paymentsDb.set('200001', {
             id: 200001,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 299.0,
+            transaction_amount: 149.4,
             external_reference: wardCheckoutId,
             payment_method_id: 'master'
         });
@@ -1732,10 +1693,10 @@ test('Pagamentos Mercado Pago Checkout Pro: preferência, webhook HMAC-SHA256, P
         });
         assert.equal(confirmByCheckout.status, 200);
         assert.equal(confirmByCheckout.data.activated, true);
-        assert.equal(confirmByCheckout.data.planTier, 'ward');
+        assert.equal(confirmByCheckout.data.planTier, 'semiannual');
 
-        const meAfterWard = await reqJson('/api/auth/me', { cookie: userA.cookie });
-        assert.equal(meAfterWard.data.user.planTier, 'ward');
+        const meAfterSemiannual = await reqJson('/api/auth/me', { cookie: userA.cookie });
+        assert.equal(meAfterSemiannual.data.user.planTier, 'semiannual');
     } finally {
         setMercadoPagoTransportForTests(null);
         if (prevToken === undefined) delete process.env.MERCADO_PAGO_ACCESS_TOKEN;
@@ -1905,18 +1866,18 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
             throw new Error(`Unexpected MP transport call: ${method} ${path}`);
         });
 
-        // --- (A) Compra avulsa + Renovação antecipada no dia 25 (+30 dias acumulativos = ~35 dias) ---
+        // --- (A) Compra avulsa Mensal (R$ 34,90) + Renovação antecipada no dia 25 (+30 dias acumulativos = ~35 dias) ---
         const chk1 = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: owner.cookie,
-            body: { planTier: 'pro', billingMode: 'one_time' }
+            body: { planTier: 'monthly', billingMode: 'one_time' }
         });
         assert.equal(chk1.status, 200);
         paymentsDb.set('300001', {
             id: 300001,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 79.0,
+            transaction_amount: 34.9,
             external_reference: chk1.data.checkoutId,
             payment_method_id: 'pix'
         });
@@ -1927,7 +1888,7 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         });
         assert.equal(conf1.status, 200);
         assert.equal(conf1.data.activated, true);
-        assert.equal(conf1.data.planTier, 'pro');
+        assert.equal(conf1.data.planTier, 'monthly');
 
         // Simular que passaram 25 dias (restam apenas 5 dias na assinatura atual)
         await query(
@@ -1941,14 +1902,14 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         const chk2 = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: owner.cookie,
-            body: { planTier: 'pro', billingMode: 'one_time' }
+            body: { planTier: 'monthly', billingMode: 'one_time' }
         });
         assert.equal(chk2.status, 200);
         paymentsDb.set('300002', {
             id: 300002,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 79.0,
+            transaction_amount: 34.9,
             external_reference: chk2.data.checkoutId,
             payment_method_id: 'pix'
         });
@@ -1962,7 +1923,7 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         const daysAfterEarlyRenew = (new Date(conf2.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
         assert.ok(daysAfterEarlyRenew > 34.5 && daysAfterEarlyRenew < 35.5, `Esperava ~35 dias acumulados, obteve ${daysAfterEarlyRenew.toFixed(2)}`);
 
-        // Owner cria grupo no plano Pro e adiciona member
+        // Owner cria grupo no plano Mensal e adiciona member
         const gRes = await reqJson('/api/groups', {
             method: 'POST',
             cookie: owner.cookie,
@@ -1977,13 +1938,13 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         );
 
         // Prepara conta vitalícia (2099-12-31) e conta cortesia sem assinatura para garantir preservação
-        await query(`UPDATE users SET plan_tier = 'ward' WHERE id = $1`, [adminVitalicio.data.user.id]);
+        await query(`UPDATE users SET plan_tier = 'annual' WHERE id = $1`, [adminVitalicio.data.user.id]);
         await query(
             `INSERT INTO subscriptions (id, user_id, plan_tier, billing_cycle, price_cents, status, provider, current_period_end)
-             VALUES ($1, $2, 'ward', 'monthly', 29900, 'active', 'admin_seed', '2099-12-31T23:59:59.000Z')`,
+             VALUES ($1, $2, 'annual', 'annual', 23880, 'active', 'admin_seed', '2099-12-31T23:59:59.000Z')`,
             [crypto.randomUUID(), adminVitalicio.data.user.id]
         );
-        await query(`UPDATE users SET plan_tier = 'pro' WHERE id = $1`, [sublessManual.data.user.id]);
+        await query(`UPDATE users SET plan_tier = 'monthly' WHERE id = $1`, [sublessManual.data.user.id]);
 
         // --- (B) Expiração automática após 30 dias ---
         await query(
@@ -2010,20 +1971,23 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
 
         // Contas vitalícias e cortesia manual permanecem intactas
         const adminMe = await reqJson('/api/auth/me', { cookie: adminVitalicio.cookie });
-        assert.equal(adminMe.data.user.planTier, 'ward');
+        assert.equal(adminMe.data.user.planTier, 'annual');
         const manualMe = await reqJson('/api/auth/me', { cookie: sublessManual.cookie });
-        assert.equal(manualMe.data.user.planTier, 'pro');
+        assert.equal(manualMe.data.user.planTier, 'monthly');
 
-        // --- (C) Assinatura mensal recorrente (/preapproval), cobrança mês 1 sem duplicar e renovação mês 2 + cancelamento ---
+        // --- (C) Assinatura recorrente Semestral (/preapproval frequency: 6, R$ 149,40 -> +180d), dedupe mês 1, renovação ciclo 2 e cancelamento ---
         const recCheckout = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: owner.cookie,
-            body: { planTier: 'ward', billingMode: 'recurring' }
+            body: { planTier: 'semiannual', billingMode: 'recurring' }
         });
         assert.equal(recCheckout.status, 200);
         assert.equal(recCheckout.data.billingMode, 'recurring');
         assert.ok(recCheckout.data.preapprovalId);
         const preId = recCheckout.data.preapprovalId;
+        assert.equal(preapprovalsDb.get(preId).auto_recurring.frequency, 6);
+        assert.equal(preapprovalsDb.get(preId).auto_recurring.frequency_type, 'months');
+        assert.equal(preapprovalsDb.get(preId).auto_recurring.transaction_amount, 149.4);
 
         preapprovalsDb.set(preId, {
             ...preapprovalsDb.get(preId),
@@ -2039,19 +2003,22 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         });
         assert.equal(recConfirm.status, 200);
         assert.equal(recConfirm.data.activated, true);
-        assert.equal(recConfirm.data.planTier, 'ward');
+        assert.equal(recConfirm.data.planTier, 'semiannual');
+        assert.equal(recConfirm.data.durationDays, 180);
         const initialPeriodEndMs = new Date(recConfirm.data.currentPeriodEnd).getTime();
+        const initialDays = (initialPeriodEndMs - Date.now()) / (24 * 60 * 60 * 1000);
+        assert.ok(initialDays > 179 && initialDays < 181, `Esperava ~180 dias para Semestral, obteve ${initialDays.toFixed(2)}`);
 
         const plansWhileRec = await reqJson('/api/billing/plans', { cookie: owner.cookie });
         assert.equal(plansWhileRec.data.activeRecurring?.preapprovalId, preId);
-        assert.equal(plansWhileRec.data.activeRecurring?.planTier, 'ward');
+        assert.equal(plansWhileRec.data.activeRecurring?.planTier, 'semiannual');
 
-        // Mês 1: webhook subscription_authorized_payment vincula auth-pay-1 sem duplicar +30 dias
+        // Ciclo 1: webhook subscription_authorized_payment vincula auth-m1 sem duplicar +180 dias
         paymentsDb.set('300010', {
             id: 300010,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 299.0,
+            transaction_amount: 149.4,
             payment_method_id: 'master',
             metadata: { preapproval_id: preId, checkout_id: recCheckout.data.checkoutId }
         });
@@ -2076,10 +2043,10 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         assert.equal(hookM1.data.alreadyProcessed, true);
         assert.equal(new Date(hookM1.data.currentPeriodEnd).getTime(), initialPeriodEndMs);
 
-        // Mês 2 (30 dias depois): renovação automática soma +30 dias
+        // Ciclo 2 (6 meses depois): renovação automática soma +180 dias
         await query(
             `UPDATE subscriptions
-             SET created_at = NOW() - INTERVAL '30 days',
+             SET created_at = NOW() - INTERVAL '178 days',
                  current_period_end = NOW() + INTERVAL '2 days'
              WHERE user_id = $1 AND provider_subscription_id = $2`,
             [owner.data.user.id, preId]
@@ -2088,7 +2055,7 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
             id: 300011,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 299.0,
+            transaction_amount: 149.4,
             payment_method_id: 'master',
             metadata: { preapproval_id: preId, checkout_id: recCheckout.data.checkoutId }
         });
@@ -2111,8 +2078,8 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         assert.equal(hookM2.status, 200);
         assert.equal(hookM2.data.activated, true);
         assert.equal(hookM2.data.alreadyProcessed, false);
-        const daysAfterM2 = (new Date(hookM2.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
-        assert.ok(daysAfterM2 > 31.5 && daysAfterM2 < 32.5, `Esperava ~32 dias após renovação mês 2, obteve ${daysAfterM2.toFixed(2)}`);
+        const daysAfterC2 = (new Date(hookM2.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+        assert.ok(daysAfterC2 > 181.5 && daysAfterC2 < 182.5, `Esperava ~182 dias após renovação ciclo 2, obteve ${daysAfterC2.toFixed(2)}`);
 
         // Usuário cancela a renovação automática mantendo o acesso pago restante
         const cancelRecRes = await reqJson('/api/billing/cancel-recurring', {
@@ -2125,20 +2092,20 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
 
         const plansAfterCancelRec = await reqJson('/api/billing/plans', { cookie: owner.cookie });
         assert.equal(plansAfterCancelRec.data.activeRecurring, null);
-        assert.equal(plansAfterCancelRec.data.currentPlan.id, 'ward');
+        assert.equal(plansAfterCancelRec.data.currentPlan.id, 'semiannual');
 
-        // --- (D) Direito de Arrependimento (7 dias - Art. 49 do CDC) ---
+        // --- (D) Direito de Arrependimento (7 dias - Art. 49 do CDC) no plano Anual (R$ 238,80 -> +365d) ---
         const chkRef = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: refundUser.cookie,
-            body: { planTier: 'pro', billingMode: 'one_time' }
+            body: { planTier: 'annual', billingMode: 'one_time' }
         });
         assert.equal(chkRef.status, 200);
         paymentsDb.set('400001', {
             id: 400001,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 79.0,
+            transaction_amount: 238.8,
             external_reference: chkRef.data.checkoutId,
             payment_method_id: 'pix'
         });
@@ -2148,7 +2115,8 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
             body: { paymentId: '400001', checkoutId: chkRef.data.checkoutId }
         });
         assert.equal(confRef.status, 200);
-        assert.equal(confRef.data.planTier, 'pro');
+        assert.equal(confRef.data.planTier, 'annual');
+        assert.equal(confRef.data.durationDays, 365);
 
         // Fora do prazo de 7 dias (> 7 dias) deve bloquear com 403 REFUND_WINDOW_EXPIRED
         await query(

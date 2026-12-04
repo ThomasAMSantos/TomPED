@@ -1,24 +1,17 @@
 const { query, withTransaction } = require('./db');
 const { recordBackupSnapshot } = require('./backupService');
+const { normalizePlanTier } = require('./plans');
 
 async function applyPlanTransitionInTx(tx, { userId, planTier, subscriptionStatus = 'active' }) {
+    const normalizedPlan = normalizePlanTier(planTier);
     await tx.query(
         'UPDATE users SET plan_tier = $1, subscription_status = $2, updated_at = NOW() WHERE id = $3',
-        [planTier, subscriptionStatus, userId]
+        [normalizedPlan, subscriptionStatus, userId]
     );
     await tx.query(
         'UPDATE groups SET plan_tier = $1, updated_at = NOW() WHERE owner_id = $2',
-        [planTier, userId]
+        [normalizedPlan, userId]
     );
-    if (planTier !== 'pro') {
-        await tx.query(
-            `UPDATE group_memberships
-             SET pro_unlimited_access = FALSE
-             WHERE group_id IN (SELECT id FROM groups WHERE owner_id = $1)
-               AND pro_unlimited_access = TRUE`,
-            [userId]
-        );
-    }
 }
 
 /**
@@ -37,7 +30,7 @@ async function syncExpiredSubscriptionForUser(userId, req = null) {
         return { expired: false, planTier: 'free' };
     }
 
-    const currentPlan = userRes.rows[0].plan_tier || 'free';
+    const currentPlan = normalizePlanTier(userRes.rows[0].plan_tier || 'free');
     if (currentPlan === 'free') {
         return { expired: false, planTier: 'free' };
     }
@@ -46,12 +39,12 @@ async function syncExpiredSubscriptionForUser(userId, req = null) {
         `SELECT
             EXISTS(
                 SELECT 1 FROM subscriptions
-                WHERE user_id = $1 AND plan_tier IN ('pro', 'ward')
+                WHERE user_id = $1 AND plan_tier != 'free'
             ) AS has_paid_sub,
             EXISTS(
                 SELECT 1 FROM subscriptions
                 WHERE user_id = $1
-                  AND plan_tier IN ('pro', 'ward')
+                  AND plan_tier != 'free'
                   AND status = 'active'
                   AND (current_period_end IS NULL OR current_period_end > NOW())
             ) AS has_active_unexpired`,
@@ -67,7 +60,7 @@ async function syncExpiredSubscriptionForUser(userId, req = null) {
         if (lockedUserRes.rows.length === 0) {
             return { expired: false, planTier: 'free' };
         }
-        const beforePlan = lockedUserRes.rows[0].plan_tier || 'free';
+        const beforePlan = normalizePlanTier(lockedUserRes.rows[0].plan_tier || 'free');
         if (beforePlan === 'free') {
             return { expired: false, planTier: 'free' };
         }
@@ -75,7 +68,7 @@ async function syncExpiredSubscriptionForUser(userId, req = null) {
         const recheck = await tx.query(
             `SELECT 1 FROM subscriptions
              WHERE user_id = $1
-               AND plan_tier IN ('pro', 'ward')
+               AND plan_tier != 'free'
                AND status = 'active'
                AND (current_period_end IS NULL OR current_period_end > NOW())
              LIMIT 1`,
