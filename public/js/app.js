@@ -2235,9 +2235,10 @@ async function openPlansModal() {
         const pendText = $('plansPendingText');
         const pendBtn = $('btnVerifyPendingMpPayment');
         if (mpConfigured && data.pendingCheckout) {
-            const pendPlan = data.plans.find((p) => p.id === data.pendingCheckout.plan_tier);
+            const normalizedPendId = ({ pro: 'monthly', ward: 'annual' })[data.pendingCheckout.plan_tier] || data.pendingCheckout.plan_tier;
+            const pendPlan = data.plans.find((p) => p.id === normalizedPendId);
             if (pendText) {
-                pendText.innerHTML = `⏳ Pagamento do plano <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando confirmação (PIX/Boleto).`;
+                pendText.innerHTML = `⏳ Pagamento do plano <strong>${escapeHtml(pendPlan?.name || normalizedPendId)}</strong> aguardando confirmação (PIX/Boleto).`;
             }
             if (pendBtn) {
                 pendBtn.dataset.checkoutId = data.pendingCheckout.id;
