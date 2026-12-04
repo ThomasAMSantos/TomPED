@@ -2148,9 +2148,7 @@ async function handleBillingReturnFromUrl() {
             const untilHint = res.currentPeriodEnd
                 ? ` Válido até ${formatShortDateBR(res.currentPeriodEnd)}.`
                 : '';
-            const msg = res.preapprovalId
-                ? `⭐ Assinatura automática ativada! Plano ${res.plan?.name || res.planTier} liberado.${untilHint}`
-                : `⭐ Pagamento aprovado! Plano ${res.plan?.name || res.planTier} liberado.${untilHint}`;
+            const msg = `⭐ Pagamento aprovado! Plano ${res.plan?.name || res.planTier} liberado.${untilHint}`;
             showToast(msg);
         } else if (res.pending) {
             showToast('⏳ Pagamento aguardando confirmação do Mercado Pago (PIX/Boleto). Assim que compensar, seu plano será liberado.');
@@ -2203,7 +2201,6 @@ async function openPlansModal() {
     const mpSandbox = Boolean(data.paymentProvider?.sandbox);
     const banner = $('plansSandboxBanner');
     const pendingBar = $('plansPendingBar');
-    const recurringBar = $('plansRecurringBar');
     const refundBar = $('plansRefundBar');
     const perksBox = $('plansPaidPerksBox');
 
@@ -2214,7 +2211,7 @@ async function openPlansModal() {
         }
         const planTitle = data.currentPlan?.name || currentId;
         if (mpConfigured) {
-            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Pagamento seguro via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''} — escolha <strong>Assinatura Automática</strong> ou <strong>Avulso (PIX / Cartão / Boleto)</strong>.</span>`;
+            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Pagamento único via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''} (PIX imediato, Cartão ou Boleto) — sem renovação automática.</span>`;
         } else if (data.sandboxMode) {
             banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Modo Sandbox ativo para testar limites.</span>`;
         } else {
@@ -2239,11 +2236,8 @@ async function openPlansModal() {
         const pendBtn = $('btnVerifyPendingMpPayment');
         if (mpConfigured && data.pendingCheckout) {
             const pendPlan = data.plans.find((p) => p.id === data.pendingCheckout.plan_tier);
-            const isRecurringPend = data.pendingCheckout.billing_mode === 'recurring';
             if (pendText) {
-                pendText.innerHTML = isRecurringPend
-                    ? `⏳ Assinatura automática do plano <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando autorização no Mercado Pago.`
-                    : `⏳ Pagamento do plano <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando confirmação (PIX/Boleto).`;
+                pendText.innerHTML = `⏳ Pagamento do plano <strong>${escapeHtml(pendPlan?.name || data.pendingCheckout.plan_tier)}</strong> aguardando confirmação (PIX/Boleto).`;
             }
             if (pendBtn) {
                 pendBtn.dataset.checkoutId = data.pendingCheckout.id;
@@ -2278,34 +2272,6 @@ async function openPlansModal() {
         } else {
             if (pendText) pendText.textContent = '';
             pendingBar.classList.add('hidden');
-        }
-    }
-
-    if (recurringBar) {
-        const recText = $('plansRecurringText');
-        const recBtn = $('btnCancelRecurringPlan');
-        if (mpConfigured && data.activeRecurring) {
-            if (recText) {
-                recText.innerHTML = `🔄 <strong>Renovação automática ativa</strong> para o plano <strong>${escapeHtml(data.activeRecurring.planName)}</strong> (próxima cobrança prevista em ${escapeHtml(formatShortDateBR(data.activeRecurring.nextBillingAt))}).`;
-            }
-            if (recBtn) {
-                recBtn.onclick = () => {
-                    openConfirmBillingDialog({
-                        title: 'Cancelar Renovação Automática',
-                        message: `Deseja cancelar a renovação automática do plano ${data.activeRecurring.planName}? Você continuará com acesso ilimitado até ${formatShortDateBR(data.activeRecurring.nextBillingAt)}.`,
-                        confirmLabel: 'Cancelar Renovação',
-                        onConfirm: async () => {
-                            const res = await apiRequest('/api/billing/cancel-recurring', { method: 'POST' });
-                            showToast(`ℹ️ ${res.message}`);
-                            await openPlansModal();
-                        }
-                    });
-                };
-            }
-            recurringBar.classList.remove('hidden');
-        } else {
-            if (recText) recText.textContent = '';
-            recurringBar.classList.add('hidden');
         }
     }
 
@@ -2352,9 +2318,11 @@ async function openPlansModal() {
     $('plansGrid').innerHTML = data.plans.map((p) => {
         const isCurrent = p.id === currentId;
         const blockedPaid = !mpConfigured && !data.sandboxMode && !isCurrent && p.id !== 'free';
-        const isRecurringOnPlan = Boolean(data.activeRecurring && data.activeRecurring.planTier === p.id);
         const days = Number(p.durationDays || 30);
         const priceMain = String(p.priceLabel || '').replace(/\/mês$/i, '');
+        const periodLabel = p.id === 'monthly'
+            ? '30 dias'
+            : (p.id === 'semiannual' ? '6 meses' : '12 meses');
 
         let cardBullets = '';
         if (p.id === 'free') {
@@ -2371,26 +2339,20 @@ async function openPlansModal() {
                 <ul>
                     <li>✓ Todos os recursos liberados</li>
                     <li>✓ Assinatura individual</li>
-                    <li>✓ Pagando antes, soma +${days} dias</li>
+                    <li>✓ Ativo por ${periodLabel}, sem renovação automática</li>
                 </ul>
             `;
         }
 
         let actionsHtml = '';
         if (mpConfigured && p.id !== 'free') {
-            const recurringBtnLabel = isRecurringOnPlan
-                ? '✅ Recorrência Ativa'
-                : '🔄 Assinar Automático';
-            const oneTimeBtnLabel = isCurrent
-                ? `➕ Renovar +${days}d (Avulso)`
-                : `⚡ PIX / Cartão (${days}d)`;
+            const btnLabel = isCurrent
+                ? `➕ Renovar +${days} dias`
+                : `💳 Assinar ${periodLabel}`;
             actionsHtml = `
                 <div class="plan-actions">
-                    <button type="button" class="btn-primary btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="recurring" ${isRecurringOnPlan ? 'disabled' : ''}>
-                        ${recurringBtnLabel}
-                    </button>
-                    <button type="button" class="btn-outline btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="one_time">
-                        ${oneTimeBtnLabel}
+                    <button type="button" class="btn-primary btn-sm" data-choose-plan="${escapeHtml(p.id)}">
+                        ${btnLabel}
                     </button>
                 </div>
             `;
@@ -2403,7 +2365,7 @@ async function openPlansModal() {
             const freeBtnClass = isCurrent || (p.id === 'free' && !data.sandboxMode) ? 'btn-outline' : 'btn-primary';
             actionsHtml = `
                 <div class="plan-actions">
-                    <button type="button" class="${freeBtnClass} btn-sm" data-choose-plan="${escapeHtml(p.id)}" data-billing-mode="one_time" ${isCurrent || blockedPaid ? 'disabled' : ''}>
+                    <button type="button" class="${freeBtnClass} btn-sm" data-choose-plan="${escapeHtml(p.id)}" ${isCurrent || blockedPaid ? 'disabled' : ''}>
                         ${btnLabel}
                     </button>
                 </div>
@@ -2439,24 +2401,18 @@ async function openPlansModal() {
         btn.addEventListener('click', async () => {
             if (btn.disabled) return;
             const origText = btn.textContent;
-            const billingMode = btn.dataset.billingMode === 'recurring' ? 'recurring' : 'one_time';
             allBtns.forEach((b) => { b.disabled = true; });
-            btn.textContent = billingMode === 'recurring'
-                ? '⏳ Preparando assinatura...'
-                : '⏳ Preparando pagamento...';
+            btn.textContent = '⏳ Preparando pagamento...';
 
             try {
                 const res = await apiRequest('/api/billing/checkout', {
                     method: 'POST',
                     body: {
-                        planTier: btn.dataset.choosePlan,
-                        billingMode
+                        planTier: btn.dataset.choosePlan
                     }
                 });
                 if (res.mode === 'mercadopago' && res.checkoutUrl) {
-                    showToast(billingMode === 'recurring'
-                        ? '🔄 Abrindo assinatura automática no Mercado Pago...'
-                        : '💳 Abrindo checkout seguro do Mercado Pago...');
+                    showToast('💳 Abrindo checkout seguro do Mercado Pago...');
                     window.location.href = res.checkoutUrl;
                     return;
                 }

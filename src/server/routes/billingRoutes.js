@@ -72,18 +72,6 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
              LIMIT 1`,
             [req.user.id]
         );
-        const recurringRes = await query(
-            `SELECT id, plan_tier, provider_subscription_id, current_period_end, billing_mode, created_at
-             FROM subscriptions
-             WHERE user_id = $1
-               AND provider = 'mercadopago'
-               AND status = 'active'
-               AND billing_mode = 'recurring'
-               AND provider_subscription_id IS NOT NULL
-             ORDER BY current_period_end DESC NULLS LAST, created_at DESC
-             LIMIT 1`,
-            [req.user.id]
-        );
         const pendingRes = await query(
             `SELECT id, plan_tier, billing_mode, expected_cents, status, preference_id, created_at
              FROM billing_checkouts
@@ -116,17 +104,6 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
             }
         }
 
-        const activeRec = recurringRes.rows[0] || null;
-        const activeRecurring = activeRec
-            ? {
-                subscriptionId: activeRec.id,
-                preapprovalId: activeRec.provider_subscription_id,
-                planTier: activeRec.plan_tier,
-                planName: getPlan(activeRec.plan_tier).name,
-                nextBillingAt: activeRec.current_period_end
-            }
-            : null;
-
         const mp = getMercadoPagoConfig();
         res.json({
             plans: getAllPlans(),
@@ -136,7 +113,7 @@ router.get('/billing/plans', requireAuth, async (req, res, next) => {
             subscription: subRes.rows[0] || null,
             pendingCheckout: pendingRes.rows[0] || null,
             refundableSubscription,
-            activeRecurring,
+            activeRecurring: null,
             usage: {
                 ownedGroups: ownedRes.rows[0]?.total || 0
             },
@@ -654,8 +631,13 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
         }
         const planTier = normalizePlanTier(rawPlanTier);
 
-        const billingMode = req.body.billingMode === 'recurring' ? 'recurring' : 'one_time';
-        const payerEmail = req.body.payerEmail ? String(req.body.payerEmail).trim() : null;
+        const requestedMode = String(req.body.billingMode || 'one_time').trim();
+        if (requestedMode === 'recurring') {
+            return res.status(400).json({
+                error: 'Não há renovação automática: todos os planos funcionam por período único contratado (30 dias, 6 meses ou 12 meses).',
+                code: 'RECURRING_DISABLED'
+            });
+        }
         const plan = getPlan(planTier);
         const mp = getMercadoPagoConfig();
         const hasOtherGateway = Boolean(process.env.STRIPE_SECRET_KEY || process.env.ASAAS_API_KEY);
@@ -669,56 +651,6 @@ router.post('/billing/checkout', requireAuth, async (req, res, next) => {
         if (planTier !== 'free' && mp.configured) {
             const checkoutId = crypto.randomUUID();
             const baseUrl = getPublicBaseUrl(req);
-
-            if (billingMode === 'recurring') {
-                const pre = await createPreapprovalSubscription({
-                    accessToken: mp.accessToken,
-                    isSandbox: mp.isSandbox,
-                    user: req.user,
-                    plan,
-                    baseUrl,
-                    checkoutId,
-                    payerEmail
-                });
-
-                await withTransaction(async (tx) => {
-                    await tx.query(
-                        `INSERT INTO billing_checkouts (
-                            id, user_id, plan_tier, expected_cents, currency_id, provider, preference_id, status, billing_mode
-                         ) VALUES ($1, $2, $3, $4, 'BRL', 'mercadopago', $5, 'pending', 'recurring')`,
-                        [checkoutId, req.user.id, planTier, plan.priceCents, pre.preapprovalId]
-                    );
-                    await recordBackupSnapshot(tx, {
-                        actor: req.user,
-                        eventCategory: 'billing',
-                        action: 'RECURRING_CHECKOUT_CREATED',
-                        entityType: 'subscription',
-                        entityId: checkoutId,
-                        snapshotData: {
-                            provider: 'mercadopago',
-                            billingMode: 'recurring',
-                            checkoutId,
-                            preapprovalId: pre.preapprovalId,
-                            targetPlan: planTier,
-                            expectedCents: plan.priceCents,
-                            sandbox: mp.isSandbox
-                        },
-                        req
-                    });
-                });
-
-                return res.json({
-                    ok: true,
-                    mode: 'mercadopago',
-                    billingMode: 'recurring',
-                    sandbox: mp.isSandbox,
-                    checkoutId,
-                    preapprovalId: pre.preapprovalId,
-                    checkoutUrl: pre.checkoutUrl,
-                    plan,
-                    message: `Redirecionando para ativar a assinatura automática do plano ${plan.name} no Mercado Pago...`
-                });
-            }
 
             const pref = await createCheckoutPreference({
                 accessToken: mp.accessToken,

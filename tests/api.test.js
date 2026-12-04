@@ -1975,130 +1975,93 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         const manualMe = await reqJson('/api/auth/me', { cookie: sublessManual.cookie });
         assert.equal(manualMe.data.user.planTier, 'monthly');
 
-        // --- (C) Assinatura recorrente Semestral (/preapproval frequency: 6, R$ 149,40 -> +180d), dedupe mês 1, renovação ciclo 2 e cancelamento ---
-        const recCheckout = await reqJson('/api/billing/checkout', {
+        // --- (C) Sem renovação automática: billingMode recurring rejeitado (400), Semestral dura 180d e expira para Grátis, Anual dura 365d e expira para Grátis ---
+        const recDisabledAttempt = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: owner.cookie,
             body: { planTier: 'semiannual', billingMode: 'recurring' }
         });
-        assert.equal(recCheckout.status, 200);
-        assert.equal(recCheckout.data.billingMode, 'recurring');
-        assert.ok(recCheckout.data.preapprovalId);
-        const preId = recCheckout.data.preapprovalId;
-        assert.equal(preapprovalsDb.get(preId).auto_recurring.frequency, 6);
-        assert.equal(preapprovalsDb.get(preId).auto_recurring.frequency_type, 'months');
-        assert.equal(preapprovalsDb.get(preId).auto_recurring.transaction_amount, 149.4);
+        assert.equal(recDisabledAttempt.status, 400);
+        assert.equal(recDisabledAttempt.data.code, 'RECURRING_DISABLED');
 
-        preapprovalsDb.set(preId, {
-            ...preapprovalsDb.get(preId),
-            status: 'authorized',
-            payment_method_id: 'credit_card',
-            payer_id: 998877
-        });
-
-        const recConfirm = await reqJson('/api/billing/confirm', {
+        // Semestral (R$ 149,40 -> 6 meses / 180 dias e depois cancela para Grátis)
+        const semCheckout = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: owner.cookie,
-            body: { preapprovalId: preId, checkoutId: recCheckout.data.checkoutId }
+            body: { planTier: 'semiannual' }
         });
-        assert.equal(recConfirm.status, 200);
-        assert.equal(recConfirm.data.activated, true);
-        assert.equal(recConfirm.data.planTier, 'semiannual');
-        assert.equal(recConfirm.data.durationDays, 180);
-        const initialPeriodEndMs = new Date(recConfirm.data.currentPeriodEnd).getTime();
-        const initialDays = (initialPeriodEndMs - Date.now()) / (24 * 60 * 60 * 1000);
-        assert.ok(initialDays > 179 && initialDays < 181, `Esperava ~180 dias para Semestral, obteve ${initialDays.toFixed(2)}`);
-
-        const plansWhileRec = await reqJson('/api/billing/plans', { cookie: owner.cookie });
-        assert.equal(plansWhileRec.data.activeRecurring?.preapprovalId, preId);
-        assert.equal(plansWhileRec.data.activeRecurring?.planTier, 'semiannual');
-
-        // Ciclo 1: webhook subscription_authorized_payment vincula auth-m1 sem duplicar +180 dias
+        assert.equal(semCheckout.status, 200);
         paymentsDb.set('300010', {
             id: 300010,
             status: 'approved',
             currency_id: 'BRL',
             transaction_amount: 149.4,
-            payment_method_id: 'master',
-            metadata: { preapproval_id: preId, checkout_id: recCheckout.data.checkoutId }
+            external_reference: semCheckout.data.checkoutId,
+            payment_method_id: 'pix'
         });
-        authorizedPaymentsDb.set('auth-m1', {
-            id: 'auth-m1',
-            preapproval_id: preId,
-            payment: { id: 300010, status: 'approved' }
-        });
-        const tsNow = Math.floor(Date.now() / 1000);
-        const sigM1 = buildMpSignatureHeader({
-            dataId: 'auth-m1',
-            requestId: 'req-auth-m1',
-            tsSec: tsNow,
-            secret: process.env.MERCADO_PAGO_WEBHOOK_SECRET
-        });
-        const hookM1 = await reqJson('/api/billing/webhook?type=subscription_authorized_payment&data.id=auth-m1', {
+        const semConfirm = await reqJson('/api/billing/confirm', {
             method: 'POST',
-            headers: { 'x-signature': sigM1, 'x-request-id': 'req-auth-m1' },
-            body: { type: 'subscription_authorized_payment', data: { id: 'auth-m1' } }
+            cookie: owner.cookie,
+            body: { paymentId: '300010', checkoutId: semCheckout.data.checkoutId }
         });
-        assert.equal(hookM1.status, 200);
-        assert.equal(hookM1.data.alreadyProcessed, true);
-        assert.equal(new Date(hookM1.data.currentPeriodEnd).getTime(), initialPeriodEndMs);
+        assert.equal(semConfirm.status, 200);
+        assert.equal(semConfirm.data.activated, true);
+        assert.equal(semConfirm.data.planTier, 'semiannual');
+        assert.equal(semConfirm.data.durationDays, 180);
+        const semDays = (new Date(semConfirm.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+        assert.ok(semDays > 179 && semDays < 181, `Esperava ~180 dias para Semestral, obteve ${semDays.toFixed(2)}`);
 
-        // Ciclo 2 (6 meses depois): renovação automática soma +180 dias
+        const plansSemActive = await reqJson('/api/billing/plans', { cookie: owner.cookie });
+        assert.equal(plansSemActive.data.activeRecurring, null);
+        assert.equal(plansSemActive.data.currentPlan.id, 'semiannual');
+
+        // Após 6 meses vencidos, volta automaticamente para Grátis
         await query(
-            `UPDATE subscriptions
-             SET created_at = NOW() - INTERVAL '178 days',
-                 current_period_end = NOW() + INTERVAL '2 days'
-             WHERE user_id = $1 AND provider_subscription_id = $2`,
-            [owner.data.user.id, preId]
+            `UPDATE subscriptions SET current_period_end = NOW() - INTERVAL '1 hour' WHERE user_id = $1 AND provider_payment_id = '300010'`,
+            [owner.data.user.id]
         );
+        const ownerAfterSemExp = await reqJson('/api/auth/me', { cookie: owner.cookie });
+        assert.equal(ownerAfterSemExp.data.user.planTier, 'free');
+
+        // Anual (R$ 238,80 -> 12 meses / 365 dias e depois cancela para Grátis)
+        const annCheckout = await reqJson('/api/billing/checkout', {
+            method: 'POST',
+            cookie: owner.cookie,
+            body: { planTier: 'annual' }
+        });
+        assert.equal(annCheckout.status, 200);
         paymentsDb.set('300011', {
             id: 300011,
             status: 'approved',
             currency_id: 'BRL',
-            transaction_amount: 149.4,
-            payment_method_id: 'master',
-            metadata: { preapproval_id: preId, checkout_id: recCheckout.data.checkoutId }
+            transaction_amount: 238.8,
+            external_reference: annCheckout.data.checkoutId,
+            payment_method_id: 'credit_card'
         });
-        authorizedPaymentsDb.set('auth-m2', {
-            id: 'auth-m2',
-            preapproval_id: preId,
-            payment: { id: 300011, status: 'approved' }
-        });
-        const sigM2 = buildMpSignatureHeader({
-            dataId: 'auth-m2',
-            requestId: 'req-auth-m2',
-            tsSec: tsNow,
-            secret: process.env.MERCADO_PAGO_WEBHOOK_SECRET
-        });
-        const hookM2 = await reqJson('/api/billing/webhook?type=subscription_authorized_payment&data.id=auth-m2', {
+        const annConfirm = await reqJson('/api/billing/confirm', {
             method: 'POST',
-            headers: { 'x-signature': sigM2, 'x-request-id': 'req-auth-m2' },
-            body: { type: 'subscription_authorized_payment', data: { id: 'auth-m2' } }
+            cookie: owner.cookie,
+            body: { paymentId: '300011', checkoutId: annCheckout.data.checkoutId }
         });
-        assert.equal(hookM2.status, 200);
-        assert.equal(hookM2.data.activated, true);
-        assert.equal(hookM2.data.alreadyProcessed, false);
-        const daysAfterC2 = (new Date(hookM2.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
-        assert.ok(daysAfterC2 > 181.5 && daysAfterC2 < 182.5, `Esperava ~182 dias após renovação ciclo 2, obteve ${daysAfterC2.toFixed(2)}`);
+        assert.equal(annConfirm.status, 200);
+        assert.equal(annConfirm.data.planTier, 'annual');
+        assert.equal(annConfirm.data.durationDays, 365);
+        const annDays = (new Date(annConfirm.data.currentPeriodEnd).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+        assert.ok(annDays > 364 && annDays < 366, `Esperava ~365 dias para Anual, obteve ${annDays.toFixed(2)}`);
 
-        // Usuário cancela a renovação automática mantendo o acesso pago restante
-        const cancelRecRes = await reqJson('/api/billing/cancel-recurring', {
-            method: 'POST',
-            cookie: owner.cookie
-        });
-        assert.equal(cancelRecRes.status, 200);
-        assert.equal(cancelRecRes.data.cancelledRecurring, true);
-        assert.ok(cancelledPreapprovals.includes(preId));
-
-        const plansAfterCancelRec = await reqJson('/api/billing/plans', { cookie: owner.cookie });
-        assert.equal(plansAfterCancelRec.data.activeRecurring, null);
-        assert.equal(plansAfterCancelRec.data.currentPlan.id, 'semiannual');
+        // Após 12 meses vencidos, volta automaticamente para Grátis
+        await query(
+            `UPDATE subscriptions SET current_period_end = NOW() - INTERVAL '1 hour' WHERE user_id = $1 AND provider_payment_id = '300011'`,
+            [owner.data.user.id]
+        );
+        const ownerAfterAnnExp = await reqJson('/api/auth/me', { cookie: owner.cookie });
+        assert.equal(ownerAfterAnnExp.data.user.planTier, 'free');
 
         // --- (D) Direito de Arrependimento (7 dias - Art. 49 do CDC) no plano Anual (R$ 238,80 -> +365d) ---
         const chkRef = await reqJson('/api/billing/checkout', {
             method: 'POST',
             cookie: refundUser.cookie,
-            body: { planTier: 'annual', billingMode: 'one_time' }
+            body: { planTier: 'annual' }
         });
         assert.equal(chkRef.status, 200);
         paymentsDb.set('400001', {
@@ -2134,17 +2097,10 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         assert.equal(expiredRefundAttempt.status, 403);
         assert.equal(expiredRefundAttempt.data.code, 'REFUND_WINDOW_EXPIRED');
 
-        // Dentro dos 7 dias (dia 2): /api/billing/plans exibe elegibilidade e POST /api/billing/refund estorna + reverte para Free
-        preapprovalsDb.set('pre-refund-7d', {
-            id: 'pre-refund-7d',
-            status: 'authorized',
-            external_reference: chkRef.data.checkoutId
-        });
+        // Dentro dos 7 dias (dia 2): /api/billing/plans exibe elegibilidade e POST /api/billing/refund estorna + reverte para Grátis
         await query(
             `UPDATE subscriptions
-             SET created_at = NOW() - INTERVAL '2 days',
-                 billing_mode = 'recurring',
-                 provider_subscription_id = 'pre-refund-7d'
+             SET created_at = NOW() - INTERVAL '2 days'
              WHERE user_id = $1 AND provider_payment_id = '400001'`,
             [refundUser.data.user.id]
         );
@@ -2162,7 +2118,6 @@ test('Ciclo de vida SaaS completo: expiração 30d, renovação antecipada dia 2
         assert.equal(refundOk.data.refunded, true);
         assert.equal(refundOk.data.planTier, 'free');
         assert.ok(refundCalls.includes('400001'));
-        assert.ok(cancelledPreapprovals.includes('pre-refund-7d'));
 
         const meAfterRefund = await reqJson('/api/auth/me', { cookie: refundUser.cookie });
         assert.equal(meAfterRefund.data.user.planTier, 'free');
