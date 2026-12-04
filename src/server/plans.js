@@ -7,11 +7,10 @@ const PAID_PLAN_IDS = ['monthly', 'semiannual', 'annual'];
 const VALID_PLAN_IDS = ['free', ...PAID_PLAN_IDS];
 
 const PAID_FEATURES = [
-    'Grupos / plantões, membros e leitos ilimitados',
-    'Evoluções e edições ilimitadas para você em qualquer grupo',
-    'Calculadoras de Icterícia (Bhutani), TIG, curvas ponderais e Sífilis MS',
-    'Exportação completa de auditoria clínica (CSV/JSON) e passagem de plantão',
-    'Assinatura individual (cada profissional utiliza o próprio plano)'
+    'Grupos, leitos e equipe ilimitados',
+    'Evoluções e edições ilimitadas para você',
+    'Calculadoras (Bhutani, TIG), curvas e Sífilis MS',
+    'Auditoria completa (CSV/JSON) e passagem de plantão'
 ];
 
 const PLANS = {

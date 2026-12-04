@@ -967,26 +967,104 @@ dialog.modal-dialog.plans-modal-dialog {
     gap: 12px;
 }
 
+.plans-status-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 11px 15px;
+    border-radius: 10px;
+    background: var(--info-bg);
+    border: 1px solid rgba(37, 99, 235, 0.24);
+}
+
+.plans-status-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.plans-status-validity {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.plans-status-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.plans-sandbox-tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    background: var(--warning-bg);
+    color: #b45309;
+}
+
+[data-theme="dark"] .plans-sandbox-tag {
+    color: #fbbf24;
+}
+
 .plans-perks-card {
-    background: var(--bg-input);
+    background: var(--bg-panel);
     border: 1px solid var(--border-color);
     border-radius: 10px;
-    padding: 12px 14px;
+    padding: 12px 15px;
+}
+
+.plans-perks-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
 }
 
 .plans-perks-title {
     font-size: 0.84rem;
     font-weight: 700;
-    margin-bottom: 8px;
+    margin: 0;
     color: var(--text-main);
 }
 
 .plans-perks-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px 14px;
+    gap: 8px 18px;
     font-size: 0.8rem;
-    color: var(--text-muted);
+    color: var(--text-main);
+}
+
+.plans-perk-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    line-height: 1.35;
+}
+
+.plans-perk-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--success-bg);
+    color: var(--success);
+    font-size: 0.7rem;
+    font-weight: 800;
+    flex-shrink: 0;
 }
 
 .plans-grid {

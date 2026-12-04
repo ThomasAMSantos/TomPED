@@ -2205,18 +2205,30 @@ async function openPlansModal() {
     const perksBox = $('plansPaidPerksBox');
 
     if (banner) {
-        let validUntilText = '';
-        if (data.subscription?.current_period_end && currentId !== 'free') {
-            validUntilText = ` Válido até ${formatShortDateBR(data.subscription.current_period_end)}.`;
-        }
         const planTitle = data.currentPlan?.name || currentId;
+        const isPaidCurrent = currentId !== 'free';
+        const statusPillClass = isPaidCurrent ? 'badge-success' : 'badge-warning';
+        const validityHtml = data.subscription?.current_period_end && isPaidCurrent
+            ? `<span class="plans-status-validity">Válido até ${escapeHtml(formatShortDateBR(data.subscription.current_period_end))}</span>`
+            : `<span class="plans-status-validity">${isPaidCurrent ? 'Assinatura ativa' : 'Limites gratuitos ativos'}</span>`;
+
+        let rightMetaHtml = '';
         if (mpConfigured) {
-            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Pagamento único via Mercado Pago${mpSandbox ? ' (Sandbox)' : ''} (PIX imediato, Cartão ou Boleto) — sem renovação automática.</span>`;
+            const sandboxTag = mpSandbox ? '<span class="plans-sandbox-tag">Sandbox</span>' : '';
+            rightMetaHtml = `<div class="plans-status-meta"><span>🔒 Mercado Pago</span>${sandboxTag}<span>• PIX, Cartão ou Boleto • Sem renovação automática</span></div>`;
         } else if (data.sandboxMode) {
-            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Modo Sandbox ativo para testar limites.</span>`;
+            rightMetaHtml = '<div class="plans-status-meta"><span class="plans-sandbox-tag">Sandbox local</span><span>• Alternância livre para testes</span></div>';
         } else {
-            banner.innerHTML = `<span><strong>Seu plano atual: ${escapeHtml(planTitle)}</strong>${escapeHtml(validUntilText)} Upgrades para planos pagos exigem confirmação no Mercado Pago.</span>`;
+            rightMetaHtml = '<div class="plans-status-meta"><span>🔒 Pagamento confirmado via Mercado Pago</span></div>';
         }
+
+        banner.innerHTML = `
+            <div class="plans-status-left">
+                <span class="badge ${statusPillClass}">${isPaidCurrent ? '✓ ' : ''}${escapeHtml(planTitle)}</span>
+                ${validityHtml}
+            </div>
+            ${rightMetaHtml}
+        `;
     }
 
     if (perksBox) {
@@ -2224,9 +2236,12 @@ async function openPlansModal() {
             ? data.paidFeatures
             : (data.plans.find((p) => p.id !== 'free')?.features || []);
         perksBox.innerHTML = `
-            <div class="plans-perks-title">✨ Todos os planos pagos (Mensal, Semestral e Anual) liberam os mesmos recursos:</div>
+            <div class="plans-perks-head">
+                <div class="plans-perks-title">Incluso nos planos Mensal, Semestral e Anual</div>
+                <span class="badge badge-primary">👤 Assinatura individual</span>
+            </div>
             <div class="plans-perks-grid">
-                ${sharedFeatures.map((feat) => `<div>✓ ${escapeHtml(feat)}</div>`).join('')}
+                ${sharedFeatures.map((feat) => `<div class="plans-perk-item"><span class="plans-perk-check">✓</span><span>${escapeHtml(feat)}</span></div>`).join('')}
             </div>
         `;
     }
