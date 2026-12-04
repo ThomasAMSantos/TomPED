@@ -74,23 +74,17 @@ function obfuscateCode(rawCode, label, domainLock = []) {
     new vm.Script(rawCode, { filename: `${label}.bundle.js` });
     const options = {
         compact: true,
-        controlFlowFlattening: true,
-        controlFlowFlatteningThreshold: 0.4,
-        deadCodeInjection: true,
-        deadCodeInjectionThreshold: 0.2,
+        controlFlowFlattening: false,
+        deadCodeInjection: false,
         debugProtection: process.env.TOMPED_DEBUG_LOCK === 'true',
         disableConsoleOutput: false,
         identifierNamesGenerator: 'hexadecimal',
         renameGlobals: true,
         renameProperties: false,
-        selfDefending: true,
-        splitStrings: true,
-        splitStringsChunkLength: 8,
-        stringArray: true,
-        stringArrayEncoding: ['rc4'],
-        stringArrayRotate: true,
-        stringArrayShuffle: true,
-        stringArrayThreshold: 0.8,
+        selfDefending: false,
+        simplify: true,
+        splitStrings: false,
+        stringArray: false,
         transformObjectKeys: false
     };
     if (domainLock.length > 0) {

@@ -193,28 +193,29 @@ router.get('/groups/:groupId/patients', requireAuth, async (req, res, next) => {
             statusSql = `AND p.status = $2`;
         }
 
-        const patientsRes = await query(
-            `SELECT p.*
-             FROM patients p
-             WHERE p.group_id = $1 ${statusSql}
-             ORDER BY
-                CASE WHEN p.status = 'internado' THEN 0 ELSE 1 END,
-                p.leito ASC,
-                p.updated_at DESC`,
-            params
-        );
-
-        const latestEvoRes = await query(
-            `SELECT DISTINCT ON (patient_id)
-                id, patient_id, author_id, author_name, author_role_type,
-                author_crm, author_crm_uf, author_rqe, author_matricula, author_coren, author_coren_uf,
-                shift_date, hv_label, peso_atual_g, peso_anterior_g, variacao_pn_pct, variacao_diaria_g,
-                clinical_data, review_status, created_at
-             FROM evolutions
-             WHERE group_id = $1
-             ORDER BY patient_id, created_at DESC`,
-            [req.params.groupId]
-        );
+        const [patientsRes, latestEvoRes] = await Promise.all([
+            query(
+                `SELECT p.*
+                 FROM patients p
+                 WHERE p.group_id = $1 ${statusSql}
+                 ORDER BY
+                    CASE WHEN p.status = 'internado' THEN 0 ELSE 1 END,
+                    p.leito ASC,
+                    p.updated_at DESC`,
+                params
+            ),
+            query(
+                `SELECT DISTINCT ON (patient_id)
+                    id, patient_id, author_id, author_name, author_role_type,
+                    author_crm, author_crm_uf, author_rqe, author_matricula, author_coren, author_coren_uf,
+                    shift_date, hv_label, peso_atual_g, peso_anterior_g, variacao_pn_pct, variacao_diaria_g,
+                    clinical_data, review_status, created_at
+                 FROM evolutions
+                 WHERE group_id = $1
+                 ORDER BY patient_id, created_at DESC`,
+                [req.params.groupId]
+            )
+        ]);
 
         const latestMap = new Map();
         for (const e of latestEvoRes.rows) {
@@ -636,19 +637,20 @@ router.get('/patients/:patientId', requireAuth, async (req, res, next) => {
         const staticData = parseJson(p.static_data, {});
         const todayShiftDate = getShiftDateInTimezone(new Date(), membership.timezone);
 
-        const evolutionsRes = await query(
-            `SELECT * FROM evolutions
-             WHERE patient_id = $1
-             ORDER BY created_at DESC`,
-            [p.id]
-        );
-
-        const auditRes = await query(
-            `SELECT * FROM evolution_audit_logs
-             WHERE patient_id = $1
-             ORDER BY occurred_at DESC`,
-            [p.id]
-        );
+        const [evolutionsRes, auditRes] = await Promise.all([
+            query(
+                `SELECT * FROM evolutions
+                 WHERE patient_id = $1
+                 ORDER BY created_at DESC`,
+                [p.id]
+            ),
+            query(
+                `SELECT * FROM evolution_audit_logs
+                 WHERE patient_id = $1
+                 ORDER BY occurred_at DESC`,
+                [p.id]
+            )
+        ]);
 
         const groupPlan = getPlan(membership.plan_tier);
         const userPlan = getPlan(req.user.planTier);

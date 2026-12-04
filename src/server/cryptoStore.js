@@ -17,15 +17,26 @@ function getAppSecret() {
     return ephemeralLocalSecret;
 }
 
+const derivedKeyCache = new Map();
+
 function deriveKey(purpose) {
     const base = (process.env.DATA_ENCRYPTION_KEY || '').trim() || getAppSecret();
-    return crypto.hkdfSync(
+    const cacheKey = `${base}\0${purpose}`;
+    const cached = derivedKeyCache.get(cacheKey);
+    if (cached) return cached;
+
+    const derived = Buffer.from(crypto.hkdfSync(
         'sha256',
         Buffer.from(base, 'utf8'),
         Buffer.from('tomped-neon-crypto-salt-v1', 'utf8'),
         Buffer.from(purpose, 'utf8'),
         32
-    );
+    ));
+    if (derivedKeyCache.size > 64) {
+        derivedKeyCache.clear();
+    }
+    derivedKeyCache.set(cacheKey, derived);
+    return derived;
 }
 
 function scopedHash(purpose, value) {

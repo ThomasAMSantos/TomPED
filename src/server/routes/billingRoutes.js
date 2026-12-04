@@ -44,42 +44,41 @@ const router = express.Router();
 
 router.get('/billing/plans', requireAuth, async (req, res, next) => {
     try {
-        await syncExpiredSubscriptionForUser(req.user.id, req);
-        const userRes = await query('SELECT plan_tier, subscription_status FROM users WHERE id = $1 LIMIT 1', [req.user.id]);
-        const effectivePlanTier = normalizePlanTier(userRes.rows[0]?.plan_tier || req.user.planTier || 'free');
-        const effectiveSubStatus = userRes.rows[0]?.subscription_status || req.user.subscriptionStatus || 'active';
-
-        const ownedRes = await query('SELECT COUNT(*)::int AS total FROM groups WHERE owner_id = $1 AND deleted_at IS NULL', [req.user.id]);
-        const subRes = await query(
-            `SELECT *
-             FROM subscriptions
-             WHERE user_id = $1
-             ORDER BY (CASE WHEN status = 'active' THEN 0 ELSE 1 END), current_period_end DESC NULLS LAST, created_at DESC
-             LIMIT 1`,
-            [req.user.id]
-        );
-        const latestPaidRes = await query(
-            `SELECT id, plan_tier, price_cents, status, provider, provider_payment_id, provider_subscription_id,
-                    external_reference, payment_method, billing_mode, current_period_end, created_at
-             FROM subscriptions
-             WHERE user_id = $1
-               AND provider = 'mercadopago'
-               AND status = 'active'
-               AND price_cents > 0
-               AND created_at > NOW() - INTERVAL '7 days'
-               AND (provider_payment_id IS NOT NULL OR provider_subscription_id IS NOT NULL)
-             ORDER BY created_at DESC
-             LIMIT 1`,
-            [req.user.id]
-        );
-        const pendingRes = await query(
-            `SELECT id, plan_tier, billing_mode, expected_cents, status, preference_id, provider_payment_id, created_at
-             FROM billing_checkouts
-             WHERE user_id = $1 AND status = 'pending' AND created_at > NOW() - INTERVAL '24 hours'
-             ORDER BY created_at DESC
-             LIMIT 1`,
-            [req.user.id]
-        );
+        const [ownedRes, subRes, latestPaidRes, pendingRes] = await Promise.all([
+            query('SELECT COUNT(*)::int AS total FROM groups WHERE owner_id = $1 AND deleted_at IS NULL', [req.user.id]),
+            query(
+                `SELECT *
+                 FROM subscriptions
+                 WHERE user_id = $1
+                 ORDER BY (CASE WHEN status = 'active' THEN 0 ELSE 1 END), current_period_end DESC NULLS LAST, created_at DESC
+                 LIMIT 1`,
+                [req.user.id]
+            ),
+            query(
+                `SELECT id, plan_tier, price_cents, status, provider, provider_payment_id, provider_subscription_id,
+                        external_reference, payment_method, billing_mode, current_period_end, created_at
+                 FROM subscriptions
+                 WHERE user_id = $1
+                   AND provider = 'mercadopago'
+                   AND status = 'active'
+                   AND price_cents > 0
+                   AND created_at > NOW() - INTERVAL '7 days'
+                   AND (provider_payment_id IS NOT NULL OR provider_subscription_id IS NOT NULL)
+                 ORDER BY created_at DESC
+                 LIMIT 1`,
+                [req.user.id]
+            ),
+            query(
+                `SELECT id, plan_tier, billing_mode, expected_cents, status, preference_id, provider_payment_id, created_at
+                 FROM billing_checkouts
+                 WHERE user_id = $1 AND status = 'pending' AND created_at > NOW() - INTERVAL '24 hours'
+                 ORDER BY created_at DESC
+                 LIMIT 1`,
+                [req.user.id]
+            )
+        ]);
+        const effectivePlanTier = normalizePlanTier(req.user.planTier || 'free');
+        const effectiveSubStatus = req.user.subscriptionStatus || 'active';
 
         let refundableSubscription = null;
         const latestPaid = latestPaidRes.rows[0];

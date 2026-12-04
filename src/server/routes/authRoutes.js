@@ -163,7 +163,24 @@ router.post('/login', async (req, res, next) => {
 
         const emailHash = blindHash(email);
         const { rows } = await query(
-            'SELECT * FROM users WHERE email_hash = $1 OR email = $2 LIMIT 1',
+            `SELECT u.*,
+                    (
+                        u.plan_tier <> 'free'
+                        AND EXISTS(
+                            SELECT 1 FROM subscriptions s
+                            WHERE s.user_id = u.id AND s.plan_tier <> 'free'
+                        )
+                        AND NOT EXISTS(
+                            SELECT 1 FROM subscriptions s
+                            WHERE s.user_id = u.id
+                              AND s.plan_tier <> 'free'
+                              AND s.status = 'active'
+                              AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
+                        )
+                    ) AS needs_expiry_sync
+             FROM users u
+             WHERE u.email_hash = $1 OR u.email = $2
+             LIMIT 1`,
             [emailHash, email]
         );
         const hashToVerify = rows[0] ? rows[0].password_hash : DUMMY_PASSWORD_HASH;
@@ -173,7 +190,7 @@ router.post('/login', async (req, res, next) => {
         }
 
         const userRow = rows[0];
-        if (userRow.plan_tier && userRow.plan_tier !== 'free') {
+        if (userRow.needs_expiry_sync) {
             const { syncExpiredSubscriptionForUser } = require('../planLifecycle');
             const sync = await syncExpiredSubscriptionForUser(userRow.id, req);
             if (sync.expired) {

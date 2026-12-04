@@ -25,12 +25,21 @@ async function createDriver() {
     const allowMemoryTest = process.env.PGLITE_DATA_DIR === 'memory://' || databaseUrl === 'pglite://memory';
 
     if (databaseUrl && !databaseUrl.startsWith('pglite://')) {
+        const isServerless = Boolean(process.env.VERCEL);
         const pool = new Pool({
             connectionString: databaseUrl,
             ssl: needsPostgresSsl(databaseUrl) ? { rejectUnauthorized: true } : undefined,
-            max: Number(process.env.PG_POOL_MAX || 10)
+            max: Number(process.env.PG_POOL_MAX || (isServerless ? 4 : 10)),
+            connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS || 10000),
+            idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS || (isServerless ? 5000 : 30000)),
+            query_timeout: Number(process.env.PG_QUERY_TIMEOUT_MS || 15000),
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 1000,
+            allowExitOnIdle: isServerless
         });
-        await pool.query('SELECT 1');
+        pool.on('error', (err) => {
+            console.error('[TomPED PG Pool Error]', err && err.message ? err.message : err);
+        });
         state.mode = 'neon_postgres';
         state.pool = pool;
         state.pglite = null;
@@ -61,10 +70,20 @@ async function ensureSchema() {
             to_regclass('public.idx_subscriptions_provider_payment') AS sub_pay_idx,
             to_regclass('public.idx_subscriptions_user_status_end') AS sub_user_end_idx,
             to_regclass('public.idx_subscriptions_billing_mode') AS sub_billing_mode_idx,
-            to_regclass('public.idx_billing_checkouts_status') AS checkout_status_idx`
+            to_regclass('public.idx_billing_checkouts_status') AS checkout_status_idx,
+            to_regclass('public.idx_evolutions_group_patient_created') AS evo_group_patient_idx`
     );
     const row = check.rows[0] || {};
-    if (row.email_idx && row.backups_tbl && row.billing_tbl && row.sub_pay_idx && row.sub_user_end_idx && row.sub_billing_mode_idx && row.checkout_status_idx) {
+    if (
+        row.email_idx
+        && row.backups_tbl
+        && row.billing_tbl
+        && row.sub_pay_idx
+        && row.sub_user_end_idx
+        && row.sub_billing_mode_idx
+        && row.checkout_status_idx
+        && row.evo_group_patient_idx
+    ) {
         state.schemaReady = true;
         return;
     }

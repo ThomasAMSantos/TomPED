@@ -115,7 +115,25 @@ async function enterAuthenticatedWorkspace(bootPayload) {
     authState.workspaceLoaded = true;
 
     try {
-        const tplRes = await fetch('/api/app-shell/template', { credentials: 'same-origin' });
+        const ver = bootPayload.bundleVersion ? `?v=${encodeURIComponent(bootPayload.bundleVersion)}` : '';
+        const bundleUrl = `/api/app-shell/bundle.js${ver || `?v=${Date.now()}`}`;
+
+        if (!document.querySelector(`link[rel="preload"][href="${bundleUrl}"]`)) {
+            const preload = document.createElement('link');
+            preload.rel = 'preload';
+            preload.as = 'script';
+            preload.href = bundleUrl;
+            document.head.appendChild(preload);
+        }
+
+        const hasBillingParams = /[?&](billing|payment|preapproval_id|collection_status|status)=/.test(window.location.search);
+        const groupsPromise = !bootPayload.autoAcceptInvite && !hasBillingParams
+            ? apiRequest('/api/groups').catch(() => null)
+            : null;
+
+        const [tplRes] = await Promise.all([
+            fetch(`/api/app-shell/template${ver}`, { credentials: 'same-origin' })
+        ]);
         if (!tplRes.ok) {
             throw new Error('Sessão inválida ou expirada ao carregar o painel.');
         }
@@ -134,12 +152,13 @@ async function enterAuthenticatedWorkspace(bootPayload) {
             pendingInviteToken: authState.pendingInviteToken,
             pendingInviteInfo: authState.pendingInviteInfo,
             toastMsg: bootPayload.toastMsg || '',
-            autoAcceptInvite: Boolean(bootPayload.autoAcceptInvite)
+            autoAcceptInvite: Boolean(bootPayload.autoAcceptInvite),
+            groupsPromise
         };
 
         await new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = `/api/app-shell/bundle.js?v=${encodeURIComponent(bootPayload.bundleVersion || Date.now())}`;
+            script.src = bundleUrl;
             script.defer = true;
             script.onload = resolve;
             script.onerror = () => reject(new Error('Não foi possível carregar o módulo clínico autenticado.'));
@@ -291,8 +310,15 @@ async function bootstrapPublic() {
     }
 }
 
+const fontsLink = document.getElementById('googleFontsCss');
+if (fontsLink) {
+    fontsLink.media = 'all';
+}
+
 if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
 }
 
 bootstrapPublic();

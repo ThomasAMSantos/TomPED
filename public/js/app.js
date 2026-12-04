@@ -341,6 +341,9 @@ async function bootstrapWorkspace() {
         state.plans = boot.plans || [];
         state.pendingInviteToken = boot.pendingInviteToken || null;
         state.pendingInviteInfo = boot.pendingInviteInfo || null;
+        if (boot.groupsPromise) {
+            state.prefetchedGroupsPromise = boot.groupsPromise;
+        }
     }
 
     updateTopbarUser();
@@ -372,7 +375,15 @@ async function handleLogout() {
 
 // --- GROUPS & TEAM --- //
 async function loadGroups(preferGroupId = null) {
-    const data = await apiRequest('/api/groups');
+    let data = null;
+    if (!preferGroupId && state.prefetchedGroupsPromise) {
+        const p = state.prefetchedGroupsPromise;
+        state.prefetchedGroupsPromise = null;
+        data = await p;
+    }
+    if (!data) {
+        data = await apiRequest('/api/groups');
+    }
     state.groups = data.groups || [];
     const strip = $('groupsStrip');
 
@@ -421,38 +432,56 @@ async function loadGroups(preferGroupId = null) {
 
 async function selectGroup(groupId) {
     state.activeGroupId = groupId;
+    const reqSeq = (state.groupSelectSeq = (state.groupSelectSeq || 0) + 1);
     document.querySelectorAll('#groupsStrip .group-chip').forEach((el) => {
         el.classList.toggle('active', el.dataset.selectGroup === groupId);
     });
 
-    const detail = await apiRequest(`/api/groups/${encodeURIComponent(groupId)}`);
-    state.activeGroupDetail = detail;
-    const g = detail.group;
+    const panel = $('activeGroupPanel');
+    panel.classList.remove('hidden');
+    panel.classList.add('is-loading');
 
-    $('activeGroupPanel').classList.remove('hidden');
-    $('activeGroupName').textContent = g.name;
-    $('activeGroupSector').textContent = g.sectorType.replace('_', ' ').toUpperCase();
-    $('activeGroupRoleBadge').textContent = g.memberRole === 'owner' ? 'Médico Criador' : g.memberRole;
-    const lim = g.limits || {};
-    const bedsLimitLabel = lim.maxActivePatientsPerGroup !== null && lim.maxActivePatientsPerGroup !== undefined
-        ? `${lim.maxActivePatientsPerGroup} leitos ativos`
-        : 'leitos ilimitados';
-    const membersLimitLabel = lim.maxMembersPerGroup !== null && lim.maxMembersPerGroup !== undefined
-        ? `${lim.maxMembersPerGroup} pessoas`
-        : 'pessoas ilimitadas';
-    const evoLimitLabel = g.myClinicalLimits?.hasUnlimitedClinical
-        ? 'evoluções ilimitadas (sua assinatura)'
-        : 'seu acesso: 2 evol./paciente (plano Grátis)';
-    $('activeGroupMeta').textContent = `${g.hospitalName ? g.hospitalName + ' • ' : ''}Fuso: ${g.timezone} • Limite: ${bedsLimitLabel} • ${membersLimitLabel} • ${evoLimitLabel}`;
+    const status = $('patientStatusFilter')?.value || 'internado';
+    try {
+        const [detail, patientsData] = await Promise.all([
+            apiRequest(`/api/groups/${encodeURIComponent(groupId)}`),
+            apiRequest(`/api/groups/${encodeURIComponent(groupId)}/patients?status=${encodeURIComponent(status)}`)
+        ]);
+        if (state.groupSelectSeq !== reqSeq) return;
 
-    $('inviteGeneratorBox').classList.toggle('hidden', !g.canManage);
-    const isOwner = Boolean(g.isOwner || (state.user && g.ownerId === state.user.id));
-    $('btnOpenDeleteGroup')?.classList.toggle('hidden', !isOwner);
-    $('btnOpenLeaveGroup')?.classList.toggle('hidden', isOwner);
-    syncPatientViewToggleButtons();
-    renderTeamAndInvites(detail);
-    checkLegacyLocalStorage();
-    await loadGroupPatients();
+        state.activeGroupDetail = detail;
+        const g = detail.group;
+
+        $('activeGroupName').textContent = g.name;
+        $('activeGroupSector').textContent = g.sectorType.replace('_', ' ').toUpperCase();
+        $('activeGroupRoleBadge').textContent = g.memberRole === 'owner' ? 'Médico Criador' : g.memberRole;
+        const lim = g.limits || {};
+        const bedsLimitLabel = lim.maxActivePatientsPerGroup !== null && lim.maxActivePatientsPerGroup !== undefined
+            ? `${lim.maxActivePatientsPerGroup} leitos ativos`
+            : 'leitos ilimitados';
+        const membersLimitLabel = lim.maxMembersPerGroup !== null && lim.maxMembersPerGroup !== undefined
+            ? `${lim.maxMembersPerGroup} pessoas`
+            : 'pessoas ilimitadas';
+        const evoLimitLabel = g.myClinicalLimits?.hasUnlimitedClinical
+            ? 'evoluções ilimitadas (sua assinatura)'
+            : 'seu acesso: 2 evol./paciente (plano Grátis)';
+        $('activeGroupMeta').textContent = `${g.hospitalName ? g.hospitalName + ' • ' : ''}Fuso: ${g.timezone} • Limite: ${bedsLimitLabel} • ${membersLimitLabel} • ${evoLimitLabel}`;
+
+        $('inviteGeneratorBox').classList.toggle('hidden', !g.canManage);
+        const isOwner = Boolean(g.isOwner || (state.user && g.ownerId === state.user.id));
+        $('btnOpenDeleteGroup')?.classList.toggle('hidden', !isOwner);
+        $('btnOpenLeaveGroup')?.classList.toggle('hidden', isOwner);
+        syncPatientViewToggleButtons();
+        renderTeamAndInvites(detail);
+        checkLegacyLocalStorage();
+
+        state.patients = patientsData.patients || [];
+        renderPatientsGrid();
+    } finally {
+        if (state.groupSelectSeq === reqSeq) {
+            panel.classList.remove('is-loading');
+        }
+    }
 }
 
 function renderTeamAndInvites(detail) {
@@ -2057,8 +2086,10 @@ async function handleSavePatientStatic(e) {
                 body: { leito, nome, staticData, initialEvolution }
             });
             showToast('✅ Paciente admitido e 1ª evolução registrada!');
-            await loadGroups(state.activeGroupId);
-            await openPatientChart(res.patient.id, 'list');
+            await Promise.all([
+                loadGroups(state.activeGroupId),
+                openPatientChart(res.patient.id, 'list')
+            ]);
         }
     } catch (err) {
         if (err.code === 'PLAN_LIMIT_REACHED') {

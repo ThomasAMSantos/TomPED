@@ -3,7 +3,6 @@ const path = require('path');
 const express = require('express');
 const { initDb, getDbMode } = require('./db');
 const { requireAuth } = require('./auth');
-const { buildWorkspaceBundleRaw } = require('../../build');
 const authRoutes = require('./routes/authRoutes');
 const { router: groupRoutes } = require('./routes/groupRoutes');
 const { router: patientRoutes } = require('./routes/patientRoutes');
@@ -60,16 +59,17 @@ function resolveFrontendPaths() {
     if (process.env.TOMPED_DEV_PUBLIC === 'true') {
         return { publicRoot: publicDir, privateDir: publicDir, isDist: false };
     }
+    const hasPrebuiltShell = fs.existsSync(distIndex) && fs.existsSync(privWorkspace) && fs.existsSync(privMetaPath);
+    const isProductionRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
     if (
-        fs.existsSync(distIndex)
-        && fs.existsSync(privWorkspace)
-        && fs.existsSync(privMetaPath)
-        && fs.statSync(distIndex).mtimeMs >= getLatestMtimeMs(publicDir)
+        hasPrebuiltShell
+        && (isProductionRuntime || fs.statSync(distIndex).mtimeMs >= getLatestMtimeMs(publicDir))
     ) {
         const meta = JSON.parse(fs.readFileSync(privMetaPath, 'utf8'));
         return {
             publicRoot: distDir,
             privateDir,
+            bundleVersion: meta.bundleVersion || '',
             workspaceJsFile: meta.workspaceJsFile,
             isDist: true
         };
@@ -213,14 +213,23 @@ function createApp() {
     // Área clínica autenticada: HTML e JS só são entregues após login válido (requireAuth)
     app.get('/api/app-shell/template', requireAuth, (req, res) => {
         res.type('text/html; charset=utf-8');
+        if (frontend.isDist && frontend.bundleVersion && req.query.v === frontend.bundleVersion) {
+            res.setHeader('Cache-Control', 'private, max-age=86400, stale-while-revalidate=604800');
+            res.setHeader('Vary', 'Cookie, Authorization');
+        }
         res.sendFile(path.join(frontend.privateDir, 'workspace.html'));
     });
 
     app.get('/api/app-shell/bundle.js', requireAuth, (req, res) => {
         res.type('application/javascript; charset=utf-8');
         if (frontend.isDist && frontend.workspaceJsFile) {
+            if (frontend.bundleVersion && req.query.v === frontend.bundleVersion) {
+                res.setHeader('Cache-Control', 'private, max-age=86400, stale-while-revalidate=604800');
+                res.setHeader('Vary', 'Cookie, Authorization');
+            }
             return res.sendFile(path.join(frontend.privateDir, frontend.workspaceJsFile));
         }
+        const { buildWorkspaceBundleRaw } = require('../../build');
         return res.send(buildWorkspaceBundleRaw(path.join(process.cwd(), 'public')));
     });
 
@@ -249,7 +258,13 @@ function createApp() {
         return next();
     });
 
-    app.use(express.static(frontend.publicRoot));
+    app.use(express.static(frontend.publicRoot, {
+        setHeaders: (res, filePath) => {
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+                res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+        }
+    }));
 
     // SPA routes (ex: /convite/<token>)
     app.get(/^\/convite\/[^/]+$/, (req, res) => {

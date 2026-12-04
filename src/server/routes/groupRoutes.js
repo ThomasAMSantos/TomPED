@@ -25,7 +25,21 @@ async function countGroupSeatUsage(executor, groupId) {
 async function getActiveMembership(groupId, userId) {
     const { rows } = await query(
         `SELECT gm.*, g.name AS group_name, g.hospital_name, g.sector_type, g.owner_id,
-                g.timezone, g.plan_tier, g.require_invite_approval
+                g.timezone, g.plan_tier, g.require_invite_approval,
+                (
+                    g.plan_tier <> 'free'
+                    AND EXISTS(
+                        SELECT 1 FROM subscriptions s
+                        WHERE s.user_id = g.owner_id AND s.plan_tier <> 'free'
+                    )
+                    AND NOT EXISTS(
+                        SELECT 1 FROM subscriptions s
+                        WHERE s.user_id = g.owner_id
+                          AND s.plan_tier <> 'free'
+                          AND s.status = 'active'
+                          AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
+                    )
+                ) AS owner_needs_expiry_sync
          FROM group_memberships gm
          JOIN groups g ON g.id = gm.group_id
          WHERE gm.group_id = $1 AND gm.user_id = $2 AND gm.status = 'active' AND g.deleted_at IS NULL
@@ -33,7 +47,7 @@ async function getActiveMembership(groupId, userId) {
         [groupId, userId]
     );
     const membership = rows[0] || null;
-    if (membership && membership.plan_tier && membership.plan_tier !== 'free' && membership.owner_id) {
+    if (membership && membership.owner_needs_expiry_sync && membership.owner_id) {
         const sync = await syncExpiredSubscriptionForUser(membership.owner_id);
         if (sync.expired) {
             membership.plan_tier = 'free';
@@ -52,6 +66,20 @@ router.get('/groups', requireAuth, async (req, res, next) => {
         const { rows } = await query(
             `SELECT g.*, gm.member_role, gm.status AS membership_status, gm.joined_at,
                     u.name AS owner_name, u.crm AS owner_crm, u.crm_uf AS owner_crm_uf, u.rqe AS owner_rqe,
+                    (
+                        g.plan_tier <> 'free'
+                        AND EXISTS(
+                            SELECT 1 FROM subscriptions s
+                            WHERE s.user_id = g.owner_id AND s.plan_tier <> 'free'
+                        )
+                        AND NOT EXISTS(
+                            SELECT 1 FROM subscriptions s
+                            WHERE s.user_id = g.owner_id
+                              AND s.plan_tier <> 'free'
+                              AND s.status = 'active'
+                              AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
+                        )
+                    ) AS owner_needs_expiry_sync,
                     (SELECT COUNT(*)::int FROM patients p WHERE p.group_id = g.id AND p.status = 'internado') AS active_patients_count,
                     (SELECT COUNT(*)::int FROM group_memberships m2 WHERE m2.group_id = g.id AND m2.status = 'active') AS members_count,
                     (SELECT COUNT(*)::int FROM group_memberships m3 WHERE m3.group_id = g.id AND m3.status = 'pending') AS pending_members_count,
@@ -64,11 +92,15 @@ router.get('/groups', requireAuth, async (req, res, next) => {
             [req.user.id]
         );
 
-        const paidOwners = [...new Set(rows.filter((r) => r.plan_tier && r.plan_tier !== 'free').map((r) => r.owner_id))];
+        const staleOwners = [...new Set(rows.filter((r) => r.owner_needs_expiry_sync).map((r) => r.owner_id))];
         const expiredOwners = new Set();
-        for (const ownerId of paidOwners) {
-            const sync = await syncExpiredSubscriptionForUser(ownerId, req);
-            if (sync.expired) expiredOwners.add(ownerId);
+        if (staleOwners.length > 0) {
+            const results = await Promise.all(
+                staleOwners.map((ownerId) => syncExpiredSubscriptionForUser(ownerId, req).then((sync) => ({ ownerId, sync })))
+            );
+            for (const { ownerId, sync } of results) {
+                if (sync.expired) expiredOwners.add(ownerId);
+            }
         }
 
         const groups = rows.map((r) => {
@@ -192,18 +224,31 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
             return res.status(403).json({ error: 'Você não tem acesso ativo a este grupo.' });
         }
 
-        const membersRes = await query(
-            `SELECT gm.id, gm.member_role, gm.status, gm.joined_at,
-                    u.id AS user_id, u.name, u.email, u.role_type, u.plan_tier AS member_plan_tier,
-                    u.crm, u.crm_uf, u.rqe, u.matricula, u.institution, u.coren, u.coren_uf
-             FROM group_memberships gm
-             JOIN users u ON u.id = gm.user_id
-             WHERE gm.group_id = $1 AND gm.status != 'revoked'
-             ORDER BY
-                CASE gm.member_role WHEN 'owner' THEN 1 WHEN 'doctor' THEN 2 WHEN 'nurse' THEN 3 ELSE 4 END,
-                gm.joined_at ASC`,
-            [req.params.groupId]
-        );
+        const canManage = canManageGroup(membership, req.user);
+        const [membersRes, invitesRes] = await Promise.all([
+            query(
+                `SELECT gm.id, gm.member_role, gm.status, gm.joined_at,
+                        u.id AS user_id, u.name, u.email, u.role_type, u.plan_tier AS member_plan_tier,
+                        u.crm, u.crm_uf, u.rqe, u.matricula, u.institution, u.coren, u.coren_uf
+                 FROM group_memberships gm
+                 JOIN users u ON u.id = gm.user_id
+                 WHERE gm.group_id = $1 AND gm.status != 'revoked'
+                 ORDER BY
+                    CASE gm.member_role WHEN 'owner' THEN 1 WHEN 'doctor' THEN 2 WHEN 'nurse' THEN 3 ELSE 4 END,
+                    gm.joined_at ASC`,
+                [req.params.groupId]
+            ),
+            canManage
+                ? query(
+                    `SELECT i.*, u.name AS created_by_name
+                     FROM group_invites i
+                     JOIN users u ON u.id = i.created_by
+                     WHERE i.group_id = $1 AND i.is_active = TRUE
+                     ORDER BY i.created_at DESC`,
+                    [req.params.groupId]
+                )
+                : Promise.resolve(null)
+        ]);
 
         const members = membersRes.rows.map((m) => ({
             membershipId: m.id,
@@ -228,15 +273,7 @@ router.get('/groups/:groupId', requireAuth, async (req, res, next) => {
         }));
 
         let invites = [];
-        if (canManageGroup(membership, req.user)) {
-            const invitesRes = await query(
-                `SELECT i.*, u.name AS created_by_name
-                 FROM group_invites i
-                 JOIN users u ON u.id = i.created_by
-                 WHERE i.group_id = $1 AND i.is_active = TRUE
-                 ORDER BY i.created_at DESC`,
-                [req.params.groupId]
-            );
+        if (invitesRes) {
             invites = invitesRes.rows.map((i) => ({
                 id: i.id,
                 token: i.token,

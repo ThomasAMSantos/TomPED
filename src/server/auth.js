@@ -259,13 +259,33 @@ async function loadCurrentUser(req) {
     const decoded = verifyToken(token);
     if (!decoded || !decoded.sub) return null;
 
-    const { rows } = await query('SELECT * FROM users WHERE id = $1 LIMIT 1', [decoded.sub]);
+    const { rows } = await query(
+        `SELECT u.*,
+                (
+                    u.plan_tier <> 'free'
+                    AND EXISTS(
+                        SELECT 1 FROM subscriptions s
+                        WHERE s.user_id = u.id AND s.plan_tier <> 'free'
+                    )
+                    AND NOT EXISTS(
+                        SELECT 1 FROM subscriptions s
+                        WHERE s.user_id = u.id
+                          AND s.plan_tier <> 'free'
+                          AND s.status = 'active'
+                          AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
+                    )
+                ) AS needs_expiry_sync
+         FROM users u
+         WHERE u.id = $1
+         LIMIT 1`,
+        [decoded.sub]
+    );
     if (rows.length === 0) return null;
     const row = rows[0];
     if (decoded.tv !== undefined && Number(row.token_version || 1) !== Number(decoded.tv)) {
         return null;
     }
-    if (row.plan_tier && row.plan_tier !== 'free') {
+    if (row.needs_expiry_sync) {
         const { syncExpiredSubscriptionForUser } = require('./planLifecycle');
         const sync = await syncExpiredSubscriptionForUser(row.id, req);
         if (sync.expired) {

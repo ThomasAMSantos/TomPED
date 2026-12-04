@@ -1,11 +1,6 @@
-const CACHE_NAME = 'tomped-shell-v2';
+const CACHE_NAME = 'tomped-shell-v3';
 const STATIC_ASSETS = [
-    '/',
-    '/index.html',
-    '/css/style.css',
-    '/js/auth-public.js',
-    '/js/api.js',
-    '/icon.png'
+    '/'
 ];
 
 self.addEventListener('install', (event) => {
@@ -31,6 +26,23 @@ self.addEventListener('fetch', (event) => {
         return;
     }
     if (event.request.method !== 'GET') return;
+
+    // Assets com hash de conteúdo (/assets/*): cache-first instantâneo
+    if (url.origin === self.location.origin && url.pathname.startsWith('/assets/')) {
+        event.respondWith(
+            caches.match(event.request).then((cached) => {
+                if (cached) return cached;
+                return fetch(event.request).then((response) => {
+                    if (response && response.status === 200) {
+                        const copy = response.clone();
+                        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+                    }
+                    return response;
+                });
+            })
+        );
+        return;
+    }
 
     event.respondWith(
         fetch(event.request)

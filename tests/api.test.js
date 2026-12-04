@@ -611,6 +611,13 @@ test('Automações clínicas (HIV, Hep B, Hipoglicemia, Sepse, Coraçãozinho, D
     const unauthBundle = await fetch(`${baseUrl}/api/app-shell/bundle.js`);
     assert.equal(unauthBundle.status, 401);
 
+    const meDoc = await reqJson('/api/auth/me', { cookie: docCookie });
+    assert.ok(meDoc.data.bundleVersion);
+
+    const unauthTplVer = await fetch(`${baseUrl}/api/app-shell/template?v=${encodeURIComponent(meDoc.data.bundleVersion)}`);
+    assert.equal(unauthTplVer.status, 401);
+    assert.equal(unauthTplVer.headers.get('cache-control'), 'no-store');
+
     const authTpl = await fetch(`${baseUrl}/api/app-shell/template`, {
         headers: { cookie: docCookie }
     });
@@ -624,6 +631,26 @@ test('Automações clínicas (HIV, Hep B, Hipoglicemia, Sepse, Coraçãozinho, D
     });
     assert.equal(authBundle.status, 200);
     assert.equal(authBundle.headers.get('cache-control'), 'no-store');
+
+    if (meDoc.data.bundleVersion !== 'dev') {
+        const verTpl = await fetch(`${baseUrl}/api/app-shell/template?v=${encodeURIComponent(meDoc.data.bundleVersion)}`, {
+            headers: { cookie: docCookie }
+        });
+        assert.equal(verTpl.status, 200);
+        assert.match(verTpl.headers.get('cache-control') || '', /private, max-age=86400/);
+
+        const verBundle = await fetch(`${baseUrl}/api/app-shell/bundle.js?v=${encodeURIComponent(meDoc.data.bundleVersion)}`, {
+            headers: { cookie: docCookie }
+        });
+        assert.equal(verBundle.status, 200);
+        assert.match(verBundle.headers.get('cache-control') || '', /private, max-age=86400/);
+
+        const wrongVerBundle = await fetch(`${baseUrl}/api/app-shell/bundle.js?v=stale-version`, {
+            headers: { cookie: docCookie }
+        });
+        assert.equal(wrongVerBundle.status, 200);
+        assert.equal(wrongVerBundle.headers.get('cache-control'), 'no-store');
+    }
 
     // Perfil: edição permitida de e-mail/telefone e bloqueio estrito de Nome/CRM/Matrícula
     const lockAttempt = await reqJson('/api/auth/profile', {

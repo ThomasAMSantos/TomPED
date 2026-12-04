@@ -1472,3 +1472,9 @@ dialog.modal-dialog::backdrop {
     .role-cards { grid-template-columns: 1fr; }
     .topbar { padding: 10px 12px; }
 }
+
+.is-loading {
+    opacity: 0.65;
+    pointer-events: wait;
+    transition: opacity 0.12s ease;
+}

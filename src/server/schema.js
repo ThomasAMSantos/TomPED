@@ -220,7 +220,8 @@ const SCHEMA_STATEMENTS = [
     `UPDATE group_memberships SET pro_unlimited_access = FALSE WHERE pro_unlimited_access = TRUE`,
     `UPDATE billing_checkouts SET status = 'canceled', updated_at = NOW() WHERE status = 'pending' AND plan_tier IN ('pro', 'ward')`,
     `CREATE INDEX IF NOT EXISTS idx_subscriptions_billing_mode ON subscriptions (user_id, billing_mode, status)`,
-    `CREATE INDEX IF NOT EXISTS idx_billing_checkouts_status ON billing_checkouts (user_id, status, created_at DESC)`
+    `CREATE INDEX IF NOT EXISTS idx_billing_checkouts_status ON billing_checkouts (user_id, status, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_evolutions_group_patient_created ON evolutions (group_id, patient_id, created_at DESC)`
 ];
 
 module.exports = { SCHEMA_STATEMENTS };
