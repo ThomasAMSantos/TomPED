@@ -221,7 +221,71 @@ const SCHEMA_STATEMENTS = [
     `UPDATE billing_checkouts SET status = 'canceled', updated_at = NOW() WHERE status = 'pending' AND plan_tier IN ('pro', 'ward')`,
     `CREATE INDEX IF NOT EXISTS idx_subscriptions_billing_mode ON subscriptions (user_id, billing_mode, status)`,
     `CREATE INDEX IF NOT EXISTS idx_billing_checkouts_status ON billing_checkouts (user_id, status, created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_evolutions_group_patient_created ON evolutions (group_id, patient_id, created_at DESC)`
+    `CREATE INDEX IF NOT EXISTS idx_evolutions_group_patient_created ON evolutions (group_id, patient_id, created_at DESC)`,
+
+    `CREATE TABLE IF NOT EXISTS scoraped_config (
+        id TEXT PRIMARY KEY DEFAULT 'default',
+        require_paid BOOLEAN NOT NULL DEFAULT FALSE,
+        max_devices_per_user INTEGER NOT NULL DEFAULT 1,
+        offline_hours INTEGER NOT NULL DEFAULT 48,
+        max_switches_per_30d INTEGER NOT NULL DEFAULT 3,
+        min_app_version_code INTEGER NOT NULL DEFAULT 1,
+        billing_notice TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `INSERT INTO scoraped_config (id, require_paid, max_devices_per_user, offline_hours, max_switches_per_30d, min_app_version_code)
+     VALUES ('default', FALSE, 1, 48, 3, 1)
+     ON CONFLICT (id) DO NOTHING`,
+
+    `CREATE TABLE IF NOT EXISTS scoraped_challenges (
+        nonce TEXT PRIMARY KEY,
+        action TEXT NOT NULL DEFAULT 'auth',
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ DEFAULT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_scoraped_challenges_exp ON scoraped_challenges (expires_at)`,
+
+    `CREATE TABLE IF NOT EXISTS scoraped_devices (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        device_id_hash TEXT NOT NULL,
+        device_pubkey_spki TEXT NOT NULL,
+        device_pubkey_hash TEXT NOT NULL,
+        device_brand TEXT NOT NULL DEFAULT '',
+        device_model TEXT NOT NULL DEFAULT '',
+        os_version TEXT NOT NULL DEFAULT '',
+        app_version TEXT NOT NULL DEFAULT '',
+        session_version INTEGER NOT NULL DEFAULT 1,
+        activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        license_expires_at TIMESTAMPTZ NOT NULL,
+        switch_timestamps JSONB NOT NULL DEFAULT '[]'::jsonb
+    )`,
+
+    `CREATE TABLE IF NOT EXISTS scoraped_subscriptions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        plan_tier TEXT NOT NULL DEFAULT 'monthly' CHECK (plan_tier IN ('monthly', 'semiannual', 'annual', 'pro', 'ward')),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'trialing', 'past_due', 'canceled')),
+        provider TEXT NOT NULL DEFAULT 'mercadopago',
+        provider_payment_id TEXT,
+        current_period_end TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_scoraped_sub_user_status ON scoraped_subscriptions (user_id, status, current_period_end DESC)`,
+
+    `CREATE TABLE IF NOT EXISTS scoraped_security_events (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        event_type TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        device_id_hash TEXT,
+        device_model TEXT,
+        client_ip TEXT,
+        occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_scoraped_sec_occurred ON scoraped_security_events (occurred_at DESC)`
 ];
 
 module.exports = { SCHEMA_STATEMENTS };

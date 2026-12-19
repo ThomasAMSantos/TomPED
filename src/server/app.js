@@ -8,6 +8,7 @@ const { router: groupRoutes } = require('./routes/groupRoutes');
 const { router: patientRoutes } = require('./routes/patientRoutes');
 const evolutionRoutes = require('./routes/evolutionRoutes');
 const billingRoutes = require('./routes/billingRoutes');
+const { router: scorapedRoutes } = require('./routes/scorapedRoutes');
 
 function createRateLimiter({ windowMs, max, message }) {
     const hits = new Map();
@@ -195,6 +196,11 @@ function createApp() {
         max: 30,
         message: 'Muitas operações de pagamento em sequência. Aguarde alguns minutos.'
     });
+    const scorapedLimiter = createRateLimiter({
+        windowMs: 5 * 60 * 1000,
+        max: 90,
+        message: 'Muitas requisições de autenticação ScoraPED em sequência. Aguarde alguns minutos.'
+    });
 
     app.use('/api/auth/login', loginLimiter);
     app.use('/api/auth/register', registerLimiter);
@@ -207,6 +213,7 @@ function createApp() {
     app.use('/api/billing/refund', billingLimiter);
     app.use('/api/billing/cancel-recurring', billingLimiter);
     app.use('/api/clinical', clinicalLimiter);
+    app.use('/api/scoraped', scorapedLimiter);
 
     const frontend = resolveFrontendPaths();
 
@@ -234,6 +241,7 @@ function createApp() {
     });
 
     app.use('/api/auth', authRoutes);
+    app.use('/api/scoraped', scorapedRoutes);
     app.use('/api', groupRoutes);
     app.use('/api', patientRoutes);
     app.use('/api', evolutionRoutes);

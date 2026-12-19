@@ -177,7 +177,15 @@ router.post('/login', async (req, res, next) => {
                               AND s.status = 'active'
                               AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
                         )
-                    ) AS needs_expiry_sync
+                    ) AS needs_expiry_sync,
+                    (
+                        SELECT ss.plan_tier FROM scoraped_subscriptions ss
+                        WHERE ss.user_id = u.id
+                          AND ss.status = 'active'
+                          AND (ss.current_period_end IS NULL OR ss.current_period_end > NOW())
+                        ORDER BY ss.current_period_end DESC NULLS LAST, ss.created_at DESC
+                        LIMIT 1
+                    ) AS active_scoraped_plan
              FROM users u
              WHERE u.email_hash = $1 OR u.email = $2
              LIMIT 1`,
@@ -197,6 +205,10 @@ router.post('/login', async (req, res, next) => {
                 userRow.plan_tier = 'free';
                 userRow.subscription_status = 'active';
             }
+        }
+        if (userRow.plan_tier === 'free' && userRow.active_scoraped_plan) {
+            userRow.plan_tier = userRow.active_scoraped_plan;
+            userRow.subscription_status = 'active';
         }
         const user = sanitizeUser(userRow);
         await recordBackupSnapshot({ query }, {

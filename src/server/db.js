@@ -71,7 +71,11 @@ async function ensureSchema() {
             to_regclass('public.idx_subscriptions_user_status_end') AS sub_user_end_idx,
             to_regclass('public.idx_subscriptions_billing_mode') AS sub_billing_mode_idx,
             to_regclass('public.idx_billing_checkouts_status') AS checkout_status_idx,
-            to_regclass('public.idx_evolutions_group_patient_created') AS evo_group_patient_idx`
+            to_regclass('public.idx_evolutions_group_patient_created') AS evo_group_patient_idx,
+            to_regclass('public.scoraped_config') AS scoraped_cfg_tbl,
+            to_regclass('public.scoraped_devices') AS scoraped_dev_tbl,
+            to_regclass('public.scoraped_subscriptions') AS scoraped_sub_tbl,
+            to_regclass('public.scoraped_challenges') AS scoraped_chl_tbl`
     );
     const row = check.rows[0] || {};
     if (
@@ -83,6 +87,10 @@ async function ensureSchema() {
         && row.sub_billing_mode_idx
         && row.checkout_status_idx
         && row.evo_group_patient_idx
+        && row.scoraped_cfg_tbl
+        && row.scoraped_dev_tbl
+        && row.scoraped_sub_tbl
+        && row.scoraped_chl_tbl
     ) {
         state.schemaReady = true;
         return;

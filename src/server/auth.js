@@ -274,7 +274,15 @@ async function loadCurrentUser(req) {
                           AND s.status = 'active'
                           AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
                     )
-                ) AS needs_expiry_sync
+                ) AS needs_expiry_sync,
+                (
+                    SELECT ss.plan_tier FROM scoraped_subscriptions ss
+                    WHERE ss.user_id = u.id
+                      AND ss.status = 'active'
+                      AND (ss.current_period_end IS NULL OR ss.current_period_end > NOW())
+                    ORDER BY ss.current_period_end DESC NULLS LAST, ss.created_at DESC
+                    LIMIT 1
+                ) AS active_scoraped_plan
          FROM users u
          WHERE u.id = $1
          LIMIT 1`,
@@ -292,6 +300,10 @@ async function loadCurrentUser(req) {
             row.plan_tier = 'free';
             row.subscription_status = 'active';
         }
+    }
+    if (normalizePlanTier(row.plan_tier) === 'free' && row.active_scoraped_plan) {
+        row.plan_tier = normalizePlanTier(row.active_scoraped_plan);
+        row.subscription_status = 'active';
     }
     return sanitizeUser(row);
 }
