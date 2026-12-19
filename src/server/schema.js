@@ -226,16 +226,21 @@ const SCHEMA_STATEMENTS = [
     `CREATE TABLE IF NOT EXISTS scoraped_config (
         id TEXT PRIMARY KEY DEFAULT 'default',
         require_paid BOOLEAN NOT NULL DEFAULT FALSE,
+        unlimited_when_free BOOLEAN NOT NULL DEFAULT TRUE,
         max_devices_per_user INTEGER NOT NULL DEFAULT 1,
-        offline_hours INTEGER NOT NULL DEFAULT 48,
-        max_switches_per_30d INTEGER NOT NULL DEFAULT 3,
+        offline_hours INTEGER NOT NULL DEFAULT 0,
+        switch_cooldown_hours INTEGER NOT NULL DEFAULT 48,
+        max_switches_per_30d INTEGER NOT NULL DEFAULT 15,
         min_app_version_code INTEGER NOT NULL DEFAULT 1,
         billing_notice TEXT NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`,
-    `INSERT INTO scoraped_config (id, require_paid, max_devices_per_user, offline_hours, max_switches_per_30d, min_app_version_code)
-     VALUES ('default', FALSE, 1, 48, 3, 1)
+    `ALTER TABLE scoraped_config ADD COLUMN IF NOT EXISTS unlimited_when_free BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE scoraped_config ADD COLUMN IF NOT EXISTS switch_cooldown_hours INTEGER NOT NULL DEFAULT 48`,
+    `INSERT INTO scoraped_config (id, require_paid, unlimited_when_free, max_devices_per_user, offline_hours, switch_cooldown_hours, max_switches_per_30d, min_app_version_code)
+     VALUES ('default', FALSE, TRUE, 1, 0, 48, 15, 1)
      ON CONFLICT (id) DO NOTHING`,
+    `UPDATE scoraped_config SET offline_hours = 0, switch_cooldown_hours = 48, updated_at = NOW() WHERE id = 'default' AND require_paid = FALSE AND offline_hours = 48`,
 
     `CREATE TABLE IF NOT EXISTS scoraped_challenges (
         nonce TEXT PRIMARY KEY,
@@ -258,9 +263,12 @@ const SCHEMA_STATEMENTS = [
         session_version INTEGER NOT NULL DEFAULT 1,
         activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        license_expires_at TIMESTAMPTZ NOT NULL,
+        last_switch_at TIMESTAMPTZ DEFAULT NULL,
+        license_expires_at TIMESTAMPTZ DEFAULT NULL,
         switch_timestamps JSONB NOT NULL DEFAULT '[]'::jsonb
     )`,
+    `ALTER TABLE scoraped_devices ADD COLUMN IF NOT EXISTS last_switch_at TIMESTAMPTZ DEFAULT NULL`,
+    `ALTER TABLE scoraped_devices ALTER COLUMN license_expires_at DROP NOT NULL`,
 
     `CREATE TABLE IF NOT EXISTS scoraped_subscriptions (
         id TEXT PRIMARY KEY,

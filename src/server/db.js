@@ -75,7 +75,15 @@ async function ensureSchema() {
             to_regclass('public.scoraped_config') AS scoraped_cfg_tbl,
             to_regclass('public.scoraped_devices') AS scoraped_dev_tbl,
             to_regclass('public.scoraped_subscriptions') AS scoraped_sub_tbl,
-            to_regclass('public.scoraped_challenges') AS scoraped_chl_tbl`
+            to_regclass('public.scoraped_challenges') AS scoraped_chl_tbl,
+            EXISTS(
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'scoraped_config' AND column_name = 'switch_cooldown_hours'
+            ) AS scoraped_v2_cfg,
+            EXISTS(
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'scoraped_devices' AND column_name = 'last_switch_at'
+            ) AS scoraped_v2_dev`
     );
     const row = check.rows[0] || {};
     if (
@@ -91,6 +99,8 @@ async function ensureSchema() {
         && row.scoraped_dev_tbl
         && row.scoraped_sub_tbl
         && row.scoraped_chl_tbl
+        && row.scoraped_v2_cfg
+        && row.scoraped_v2_dev
     ) {
         state.schemaReady = true;
         return;

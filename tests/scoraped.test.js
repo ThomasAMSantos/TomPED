@@ -157,9 +157,11 @@ test('ScoraPED apk-1 auth + TomPED interop + 1 device + 48h Ed25519 + ECDH + ser
     assert.equal(regSc.status, 201, JSON.stringify(regSc.data));
     assert.equal(regSc.data.billing.requirePaid, false);
     assert.equal(regSc.data.billing.accessAllowed, true);
-    assert.equal(regSc.data.device.offlineHours, 48);
+    assert.equal(regSc.data.device.unlimited, true);
+    assert.equal(regSc.data.device.offlineHours, 0);
+    assert.equal(regSc.data.device.switchCooldownHours, 48);
 
-    // Verify ECDH-wrapped K_pack & Ed25519 48h license
+    // Verify ECDH-wrapped K_pack & Ed25519 unlimited license
     const recoveredKey = unwrapPackKey(regSc.data.wrappedPackKey, att1.eph.privateKey, chl1.data.nonce);
     assert.deepEqual(recoveredKey, packKeyBuf);
     const sigOk = crypto.verify(
@@ -170,8 +172,9 @@ test('ScoraPED apk-1 auth + TomPED interop + 1 device + 48h Ed25519 + ECDH + ser
     );
     assert.equal(sigOk, true);
     const licJson = JSON.parse(Buffer.from(regSc.data.licensePayloadB64, 'base64url').toString('utf8'));
-    assert.equal(licJson.ttlH, 48);
-    assert.equal(licJson.exp - licJson.iat, 48 * 3600 * 1000);
+    assert.equal(licJson.unl, true);
+    assert.equal(licJson.exp, null);
+    assert.equal(licJson.ttlH, 0);
     assert.equal(licJson.sv, 1);
 
     // Login on TomPED web with account created in ScoraPED!
@@ -272,34 +275,62 @@ test('ScoraPED apk-1 auth + TomPED interop + 1 device + 48h Ed25519 + ECDH + ser
     assert.equal(p1Revoked.status, 401);
     assert.equal(p1Revoked.data.code, 'DEVICE_REVOKED');
 
-    // 5. Server-controlled billing switch (free now -> paid later without APK edit, bidirectional!)
-    await query(`UPDATE scoraped_config SET require_paid = TRUE WHERE id = 'default'`);
+    // Immediate switch to P3 within 48h is blocked by 48h cooldown!
+    const phone3 = makeDevice('P3');
+    const chlP3Cooldown = await req('/api/scoraped/challenge', { method: 'POST', body: { action: 'login' } });
+    const attP3Cooldown = buildAttestPayload(phone3, chlP3Cooldown.data.nonce, 'login');
+    const p3Blocked = await req('/api/scoraped/login', {
+        method: 'POST',
+        body: { ...attP3Cooldown.fields, email: 'camila.scora@test.local', password: 'senhaSegura123', forceSwitch: true }
+    });
+    assert.equal(p3Blocked.status, 429);
+    assert.equal(p3Blocked.data.code, 'DEVICE_SWITCH_COOLDOWN');
+    assert.ok(p3Blocked.data.retryAfterSeconds > 47 * 3600);
+
+    // After 48h elapse, switching again is permitted!
+    await query(`UPDATE scoraped_devices SET last_switch_at = NOW() - INTERVAL '49 hours' WHERE user_id = $1`, [regSc.data.user.id]);
+    const chlP3Ok = await req('/api/scoraped/challenge', { method: 'POST', body: { action: 'login' } });
+    const attP3Ok = buildAttestPayload(phone3, chlP3Ok.data.nonce, 'login');
+    const p3Allow = await req('/api/scoraped/login', {
+        method: 'POST',
+        body: { ...attP3Ok.fields, email: 'camila.scora@test.local', password: 'senhaSegura123', forceSwitch: true }
+    });
+    assert.equal(p3Allow.status, 200);
+    assert.equal(p3Allow.data.device.sessionVersion, 3);
+
+    // 5. Server-controlled billing switch (free unlimited now -> paid later without APK edit, bidirectional!)
+    await query(`UPDATE scoraped_config SET require_paid = TRUE, offline_hours = 48 WHERE id = 'default'`);
 
     // Unpaid user gets 402 PAYMENT_REQUIRED with NO pack key & NO license
     const chlUnpaid = await req('/api/scoraped/challenge', { method: 'POST', body: { action: 'refresh' } });
-    const attUnpaid = buildAttestPayload(phone2, chlUnpaid.data.nonce, 'refresh');
+    const attUnpaid = buildAttestPayload(phone3, chlUnpaid.data.nonce, 'refresh');
     const resUnpaid = await req('/api/scoraped/refresh', {
         method: 'POST',
-        token: p2Allow.data.token,
+        token: p3Allow.data.token,
         body: attUnpaid.fields
     });
     assert.equal(resUnpaid.status, 402);
     assert.equal(resUnpaid.data.code, 'PAYMENT_REQUIRED');
     assert.equal(resUnpaid.data.wrappedPackKey, undefined);
 
-    // User pays TomPED -> immediately unlocks ScoraPED apk-1!
+    // User pays TomPED -> immediately unlocks ScoraPED apk-1 (and obeys server offline_hours=48 when configured)!
     await query(`UPDATE users SET plan_tier = 'monthly', subscription_status = 'active' WHERE id = $1`, [regSc.data.user.id]);
     const chlPaid = await req('/api/scoraped/challenge', { method: 'POST', body: { action: 'refresh' } });
-    const attPaid = buildAttestPayload(phone2, chlPaid.data.nonce, 'refresh');
+    const attPaid = buildAttestPayload(phone3, chlPaid.data.nonce, 'refresh');
     const resPaid = await req('/api/scoraped/refresh', {
         method: 'POST',
-        token: p2Allow.data.token,
+        token: p3Allow.data.token,
         body: attPaid.fields
     });
     assert.equal(resPaid.status, 200);
     assert.equal(resPaid.data.billing.requirePaid, true);
     assert.equal(resPaid.data.billing.hasPaidAccess, true);
+    assert.equal(resPaid.data.device.unlimited, false);
+    assert.equal(resPaid.data.device.offlineHours, 48);
     assert.ok(resPaid.data.wrappedPackKey.ctB64);
+
+    // Reset default cleanly
+    await query(`UPDATE scoraped_config SET require_paid = FALSE, offline_hours = 0 WHERE id = 'default'`);
 
     // User with scoraped_subscriptions (joao) -> immediately unlocks BOTH ScoraPED AND TomPED web!
     await query(

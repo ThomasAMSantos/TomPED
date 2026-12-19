@@ -115,7 +115,7 @@ async function recordSecurityEvent(executor, { userId = null, eventType, reason 
 
 async function getScorapedPolicy() {
     const { rows } = await query(
-        `SELECT require_paid, max_devices_per_user, offline_hours, max_switches_per_30d, min_app_version_code, billing_notice
+        `SELECT require_paid, unlimited_when_free, max_devices_per_user, offline_hours, switch_cooldown_hours, max_switches_per_30d, min_app_version_code, billing_notice
          FROM scoraped_config
          WHERE id = 'default'
          LIMIT 1`
@@ -126,14 +126,20 @@ async function getScorapedPolicy() {
     if (envRequirePaid === 'true') requirePaid = true;
     else if (envRequirePaid === 'false') requirePaid = false;
 
-    const offlineHours = Math.max(1, Math.min(168, Number(cfg.offline_hours || 48)));
+    const unlimitedWhenFree = cfg.unlimited_when_free !== false;
+    const offlineHours = Math.max(0, Math.min(8760, Number(cfg.offline_hours ?? 0)));
+    const switchCooldownHours = Math.max(1, Math.min(720, Number(cfg.switch_cooldown_hours || 48)));
     const maxDevicesPerUser = Math.max(1, Number(cfg.max_devices_per_user || 1));
-    const maxSwitchesPer30d = Math.max(1, Number(cfg.max_switches_per_30d || 3));
+    const maxSwitchesPer30d = Math.max(1, Number(cfg.max_switches_per_30d || 15));
     const minAppVersionCode = Math.max(1, Number(cfg.min_app_version_code || 1));
+    const unlimited = (!requirePaid && unlimitedWhenFree) || offlineHours <= 0;
 
     return {
         requirePaid,
+        unlimitedWhenFree,
+        unlimited,
         offlineHours,
+        switchCooldownHours,
         maxDevicesPerUser,
         maxSwitchesPer30d,
         minAppVersionCode,
@@ -209,7 +215,8 @@ function wrapPackKeyForSession(packKey, clientEphPubSpkiB64, nonce) {
 
 function signLicense({ user, deviceIdHash, devicePubKeyHash, sessionVersion, policy, paidInfo, secrets }) {
     const nowMs = Date.now();
-    const expMs = nowMs + policy.offlineHours * 60 * 60 * 1000;
+    const isUnlimited = Boolean(policy.unlimited);
+    const expMs = isUnlimited ? null : (nowMs + policy.offlineHours * 60 * 60 * 1000);
     const payloadObj = {
         v: 1,
         sub: user.id,
@@ -218,10 +225,11 @@ function signLicense({ user, deviceIdHash, devicePubKeyHash, sessionVersion, pol
         sv: Number(sessionVersion),
         iat: nowMs,
         exp: expMs,
+        unl: isUnlimited,
         rp: Boolean(policy.requirePaid),
         paid: Boolean(paidInfo.hasPaidAccess),
         plan: normalizePlanTier(paidInfo.planTier || user.planTier || 'free'),
-        ttlH: policy.offlineHours
+        ttlH: isUnlimited ? 0 : policy.offlineHours
     };
     const licensePayloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
     const sigBuf = crypto.sign(null, Buffer.from(licensePayloadB64, 'utf8'), secrets.licensePrivKey);
@@ -229,7 +237,7 @@ function signLicense({ user, deviceIdHash, devicePubKeyHash, sessionVersion, pol
     return {
         licensePayloadB64,
         licenseSigB64,
-        licenseExpiresAt: new Date(expMs).toISOString(),
+        licenseExpiresAt: expMs ? new Date(expMs).toISOString() : null,
         issuedAtMs: nowMs,
         expiresAtMs: expMs
     };
@@ -433,7 +441,8 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
     }
 
     const nowMs = Date.now();
-    const licenseExpIso = new Date(nowMs + policy.offlineHours * 60 * 60 * 1000).toISOString();
+    const licenseExpIso = policy.unlimited ? null : new Date(nowMs + policy.offlineHours * 60 * 60 * 1000).toISOString();
+    const cooldownMs = policy.switchCooldownHours * 60 * 60 * 1000;
 
     const bindResult = await withTransaction(async (tx) => {
         const devRes = await tx.query(
@@ -450,8 +459,8 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
                 `INSERT INTO scoraped_devices (
                     user_id, device_id_hash, device_pubkey_spki, device_pubkey_hash,
                     device_brand, device_model, os_version, app_version,
-                    session_version, activated_at, last_verified_at, license_expires_at, switch_timestamps
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW(), $9, '[]'::jsonb)
+                    session_version, activated_at, last_verified_at, last_switch_at, license_expires_at, switch_timestamps
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW(), NULL, $9, '[]'::jsonb)
                  RETURNING *`,
                 [
                     user.id,
@@ -506,19 +515,38 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
             };
         }
 
+        const lastSwitchMs = existing.last_switch_at ? new Date(existing.last_switch_at).getTime() : 0;
+        const elapsedSinceSwitchMs = lastSwitchMs > 0 ? (nowMs - lastSwitchMs) : Infinity;
+        const cooldownRemainingMs = lastSwitchMs > 0 && elapsedSinceSwitchMs < cooldownMs
+            ? (cooldownMs - elapsedSinceSwitchMs)
+            : 0;
+
+        if (cooldownRemainingMs > 0) {
+            const remH = Math.floor(cooldownRemainingMs / 3600000);
+            const remM = Math.ceil((cooldownRemainingMs % 3600000) / 60000);
+            return {
+                ok: false,
+                status: 429,
+                code: 'DEVICE_SWITCH_COOLDOWN',
+                error: `Esta conta já trocou de aparelho recentemente. Só é permitido trocar de aparelho 1 vez a cada ${policy.switchCooldownHours}h (aguarde ${remH}h ${remM}min).`,
+                retryAfterSeconds: Math.ceil(cooldownRemainingMs / 1000),
+                switchCooldownHours: policy.switchCooldownHours
+            };
+        }
+
         if (!forceSwitch) {
             return {
                 ok: false,
                 status: 409,
                 code: 'DEVICE_LIMIT_REACHED',
-                error: `Esta conta já está conectada em outro aparelho (${[existing.device_brand, existing.device_model].filter(Boolean).join(' ') || 'dispositivo anterior'}). O ScoraPED permite apenas 1 aparelho por usuário.`,
+                error: `Esta conta já está conectada em outro aparelho (${[existing.device_brand, existing.device_model].filter(Boolean).join(' ') || 'dispositivo anterior'}). O ScoraPED permite apenas 1 aparelho por usuário (troca permitida a cada ${policy.switchCooldownHours}h).`,
                 activeDevice: {
                     brand: existing.device_brand,
                     model: existing.device_model,
                     activatedAt: existing.activated_at,
                     lastVerifiedAt: existing.last_verified_at
                 },
-                maxSwitchesPer30d: policy.maxSwitchesPer30d
+                switchCooldownHours: policy.switchCooldownHours
             };
         }
 
@@ -536,15 +564,6 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
             return Number.isFinite(t) && t >= cutoffMs;
         });
 
-        if (recentSwitches.length >= policy.maxSwitchesPer30d) {
-            return {
-                ok: false,
-                status: 429,
-                code: 'DEVICE_SWITCH_LIMIT',
-                error: `Limite de ${policy.maxSwitchesPer30d} trocas de aparelho em 30 dias atingido para prevenir compartilhamento de conta.`
-            };
-        }
-
         recentSwitches.push(new Date(nowMs).toISOString());
         const updated = await tx.query(
             `UPDATE scoraped_devices
@@ -558,6 +577,7 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
                  session_version = session_version + 1,
                  activated_at = NOW(),
                  last_verified_at = NOW(),
+                 last_switch_at = NOW(),
                  license_expires_at = $9,
                  switch_timestamps = $10::jsonb
              WHERE user_id = $1
@@ -610,7 +630,7 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
             did: attest.deviceIdHash,
             app: 'scoraped'
         },
-        60 * 60 * 24 * 30
+        60 * 60 * 24 * 365
     );
 
     return {
@@ -625,9 +645,10 @@ async function bindSingleDeviceAndIssue({ userRow, user, attest, forceSwitch, re
                 brand: devRow.device_brand,
                 model: devRow.device_model,
                 sessionVersion: Number(devRow.session_version),
-                offlineHours: policy.offlineHours,
+                unlimited: policy.unlimited,
+                offlineHours: policy.unlimited ? 0 : policy.offlineHours,
+                switchCooldownHours: policy.switchCooldownHours,
                 maxDevices: policy.maxDevicesPerUser,
-                maxSwitchesPer30d: policy.maxSwitchesPer30d,
                 lastVerifiedAt: devRow.last_verified_at,
                 licenseExpiresAt: license.licenseExpiresAt
             },
@@ -656,9 +677,10 @@ router.get('/health', async (req, res, next) => {
             ok: true,
             dbMode: getDbMode(),
             requirePaid: policy.requirePaid,
-            offlineHours: policy.offlineHours,
+            unlimited: policy.unlimited,
+            offlineHours: policy.unlimited ? 0 : policy.offlineHours,
+            switchCooldownHours: policy.switchCooldownHours,
             maxDevicesPerUser: policy.maxDevicesPerUser,
-            maxSwitchesPer30d: policy.maxSwitchesPer30d,
             minAppVersionCode: policy.minAppVersionCode,
             serverTimeMs: Date.now()
         });
@@ -879,7 +901,8 @@ router.post('/login', async (req, res, next) => {
                     code: result.code,
                     error: result.error,
                     activeDevice: result.activeDevice,
-                    maxSwitchesPer30d: result.maxSwitchesPer30d
+                    switchCooldownHours: result.switchCooldownHours,
+                    retryAfterSeconds: result.retryAfterSeconds
                 }
             );
         }
@@ -956,7 +979,8 @@ router.post('/refresh', async (req, res, next) => {
                     code: result.code,
                     error: result.error,
                     activeDevice: result.activeDevice,
-                    maxSwitchesPer30d: result.maxSwitchesPer30d
+                    switchCooldownHours: result.switchCooldownHours,
+                    retryAfterSeconds: result.retryAfterSeconds
                 }
             );
         }
